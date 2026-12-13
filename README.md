@@ -1,1 +1,168 @@
 # Diple
+
+Snip quotes from audiobooks and podcasts. Press a button while listening; a server turns that moment
+into a sentence-aligned quote with an audio clip. Self-hosted, no minute limits.
+
+This repo holds build phases 0 to 2: the contracts, the server core, and the iOS player.
+
+## What was tested, and what was not
+
+| Part | State |
+| --- | --- |
+| Snip service (Rust) | 13 unit tests pass. Run end to end against Audiobookshelf 2.39.0 with real Whisper (`base.en`, CPU) on synthesized speech, m4b and mp3. |
+| STT worker (Python) | 6 tests pass; used for the end-to-end runs above. |
+| Contracts | OpenAPI validates; live API responses and real sidecar files validate against the schemas. |
+| iOS core logic (`DipleCore`) | 19 tests pass on Linux, plus 2 live tests against Audiobookshelf and the snip service. |
+| iOS app (`Diple` target: SwiftUI, AVPlayer, lock-screen controls) | **Never compiled.** No Apple SDK was available where this was written. It passes a syntax check only. Expect compiler errors to fix on the first `xtool dev`. |
+| Docker images and compose files | **Never built.** No Docker daemon was available. The same code ran directly on the host. |
+| GPU transcription | **Not run.** CPU only. |
+| Steering-wheel buttons, CarPlay, Bluetooth | **Not run.** Needs the phone and the truck. See the checklist below. |
+
+## Layout
+
+```
+contracts/     openapi.yaml (the API every client is written against), sidecar.schema.json
+server/        snip service: Rust, axum, SQLite index, ffmpeg
+stt-worker/    Whisper worker: Python, faster-whisper
+ios/           SwiftPM app for xtool: DipleCore (logic) + Diple (UI and audio)
+scripts/       smoke.sh: make one snip by hand
+compose.yml    both containers; compose.gpu.yml adds the NVIDIA device
+```
+
+## How a snip works
+
+1. The phone records the item, the playback position, and a UUID. It writes that to disk, then uploads it.
+2. The server asks Audiobookshelf which file that is, and finds the same file in its own mount.
+3. It transcribes a window around the press: `capture + 30` seconds before, 15 after.
+4. The start snaps back to the beginning of the sentence in progress at `press - capture`. The end runs forward to finish the sentence being spoken at the press.
+5. It cuts an AAC clip and writes everything to a sidecar beside the audio.
+
+Storage, per audio file:
+
+```
+Author/Title/
+  book.m4b
+  .snips/
+    book.m4b.json      every snip for this file, with the transcript window
+    <snip id>.m4a      one clip per snip
+```
+
+Audiobookshelf's scanner skips dot-folders, so it never sees these. The SQLite database is an index
+only. Delete it and the server rebuilds it from the sidecars at startup.
+
+Each snip records the audio file's SHA-256, so a later re-cut of that file is detectable.
+
+## Server setup
+
+Requirements: Docker, an Audiobookshelf server, and the library folders it uses.
+
+```sh
+cp .env.example .env      # fill in DIPLE_TOKEN, BOOKS_DIR, PODCASTS_DIR, ABS_URL, ABS_TOKEN, PUID, PGID
+docker compose up -d --build
+docker compose logs -f diple
+```
+
+- `ABS_TOKEN`: create an API key in Audiobookshelf under Settings, API Keys.
+- `ABS_BOOKS_PATH` / `ABS_PODCASTS_PATH`: where Audiobookshelf's own container mounts those folders. The server uses them to translate the paths Audiobookshelf reports.
+- `PUID` / `PGID`: must be able to write into the library, because `.snips/` lives there. To keep the library read-only, set `DIPLE_SIDECAR_MODE=central` on the `diple` service; sidecars then go under `./data/diple/sidecars/`.
+- If Audiobookshelf runs in another compose project, put both on a shared Docker network or point `ABS_URL` at the host address.
+
+Check it without the app:
+
+```sh
+DIPLE_URL=http://localhost:8787 DIPLE_TOKEN=... scripts/smoke.sh "Some Author/Some Book/book.m4b" 600
+```
+
+### Speech-to-text
+
+Defaults to `small.en` at `int8`, which fits a 2 GB card and runs on CPU. In testing, `base.en` on two
+CPU cores took 7 to 11 seconds per snip at the default 45-second reach. `small.en` will be slower on CPU.
+
+- GPU: set `STT_CUDA=1` in `.env`, then `docker compose -f compose.yml -f compose.gpu.yml up -d --build`.
+- Another machine: run only the `stt` service there with its port published, and set `STT_URL` here.
+- If the worker is down, snips fail and are retried every 5 minutes, up to 10 attempts. `POST /v1/snips/{id}/retry` resets that.
+
+MP3 has no seek index, so the server decodes MP3s from the start to cut exactly. Long MP3s take
+longer per snip. `DIPLE_ACCURATE_SEEK=never` trades accuracy for speed.
+
+### Server settings
+
+All optional unless marked. Set them on the `diple` service.
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `DIPLE_LIBRARY_ROOTS` | required | Comma-separated library folders inside the container |
+| `DIPLE_TOKEN` | none | Bearer token clients must send. Unset means no auth. |
+| `DIPLE_ABS_URL`, `DIPLE_ABS_TOKEN` | none | Audiobookshelf address and API key |
+| `DIPLE_PATH_MAP` | none | `abs_prefix=local_prefix` pairs, comma-separated |
+| `DIPLE_STT_URL` | `http://stt:8000` | STT worker |
+| `DIPLE_STT_LANGUAGE` | auto | Force a language code |
+| `DIPLE_CAPTURE_S` | 45 | Seconds before the press a snip aims to cover |
+| `DIPLE_LOOKBACK_EXTRA_S` / `DIPLE_LOOKAHEAD_S` | 30 / 15 | Extra context transcribed before and after |
+| `DIPLE_SIDECAR_MODE` | `beside` | `beside` or `central` |
+| `DIPLE_ACCURATE_SEEK` | `auto` | `auto`, `always`, `never` |
+| `DIPLE_CLIP_BITRATE` | `96k` | Clip AAC bitrate |
+| `DIPLE_MAX_ATTEMPTS` / `DIPLE_RETRY_INTERVAL_S` | 10 / 300 | Automatic retry of failed snips |
+
+## iOS app
+
+Built with [xtool](https://github.com/xtool-org/xtool) from Linux. No Mac needed for development.
+
+```sh
+cd ios
+xtool dev            # builds, signs, installs on the connected iPhone
+```
+
+In the app, open Settings and enter both server addresses, the Audiobookshelf API key, and the
+Diple token. Then tap Test connections.
+
+What it does:
+
+- Browses Audiobookshelf libraries; plays books and podcast episodes with background audio and lock-screen controls.
+- Always plays the server's original file, never a transcode, so positions mean the same thing on both sides.
+- Downloads items for offline play. Downloaded items appear under "On this phone" and play with no server in reach.
+- Snips on a double press of ▶▶ (configurable), from the lock screen or the in-app button, with a confirmation chime.
+- Queues snips on disk and uploads them when the server is reachable.
+- Resumes from whichever heard the item last, this phone or Audiobookshelf, and saves progress back.
+
+Run the logic tests anywhere Swift is installed:
+
+```sh
+DIPLE_CORE_ONLY=1 swift test
+```
+
+### Truck checklist
+
+Do these in order the first time the app makes sound. They answer the open CarPlay question.
+
+1. Bluetooth only, phone locked. Single press ▶▶: skips forward after a short pause. Double press: chime, and a snip appears in the Snips tab.
+2. Same with CarPlay engaged. The app has no CarPlay icon; audio should still play and the wheel buttons should still work.
+3. If double presses register as two skips, raise the double-press window in Settings. If single presses feel sluggish, lower it.
+4. If the car never sends ▶▶ to the app, try ◀◀ as the trigger.
+5. Drive through a dead zone, snip, and confirm it uploads on its own afterwards.
+
+### Known limits in this phase
+
+- Downloads run while the app is open or playing. They are not background transfers yet.
+- Formats iOS cannot decode (Ogg, Opus, WMA) will not play, because nothing is transcoded.
+- Streaming an MP3 without downloading it can report positions a second or two off. Download MP3 items you plan to snip.
+- The Snips tab is read-only. Editing boundaries exists in the API (`PATCH /v1/snips/{id}`) but not in the app yet.
+- `NSAllowsArbitraryLoads` is on so plain-http home servers work.
+
+## API
+
+See `contracts/openapi.yaml`. The short version:
+
+```
+POST   /v1/snips              {source: {abs_item_id, abs_episode_id} | {path}, position_s, id?, capture_s?}
+GET    /v1/snips              ?item=&episode=&status=&limit=&offset=
+GET    /v1/snips/{id}         full snip, with transcript window
+PATCH  /v1/snips/{id}         {note?, start_s?, end_s?}   re-cuts the clip
+DELETE /v1/snips/{id}
+GET    /v1/snips/{id}/clip    audio; accepts ?token=
+POST   /v1/snips/{id}/retry
+POST   /v1/admin/reindex      rebuild the index from sidecars
+```
+
+The STT worker also exposes `POST /align` (audio plus its known text in, timed words out). Nothing
+calls it yet; it is there for EPUB and publisher-transcript alignment in phase 6.

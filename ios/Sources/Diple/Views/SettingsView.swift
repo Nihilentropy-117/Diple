@@ -1,0 +1,124 @@
+import DipleCore
+import SwiftUI
+
+struct SettingsView: View {
+    @EnvironmentObject private var model: AppModel
+
+    @State private var absStatus: String?
+    @State private var dipleStatus: String?
+    @State private var testing = false
+
+    private let captures: [Double] = [20, 30, 45, 60, 90, 120]
+    private let skips: [Double] = [10, 15, 30, 45, 60]
+
+    var body: some View {
+        Form {
+            Section {
+                TextField("Address, e.g. 10.0.0.5:13378", text: $model.settings.absAddress)
+                    .serverField()
+                SecureField("API key", text: $model.absToken)
+                if let absStatus {
+                    Text(absStatus).font(.footnote).foregroundStyle(.secondary)
+                }
+            } header: {
+                Text("Audiobookshelf")
+            } footer: {
+                Text("Create a key in Audiobookshelf under Settings, API Keys.")
+            }
+
+            Section {
+                TextField("Address, e.g. 10.0.0.5:8787", text: $model.settings.dipleAddress)
+                    .serverField()
+                SecureField("Token", text: $model.dipleToken)
+                if let dipleStatus {
+                    Text(dipleStatus).font(.footnote).foregroundStyle(.secondary)
+                }
+            } header: {
+                Text("Diple server")
+            } footer: {
+                Text("The DIPLE_TOKEN value from the server's .env file.")
+            }
+
+            Section {
+                Button {
+                    Task { await test() }
+                } label: {
+                    if testing {
+                        ProgressView()
+                    } else {
+                        Text("Test connections")
+                    }
+                }
+                .disabled(testing)
+            }
+
+            Section {
+                Picker("Snip with", selection: $model.settings.trigger) {
+                    ForEach(SnipTrigger.allCases, id: \.self) { Text($0.label).tag($0) }
+                }
+                if model.settings.trigger == .doubleNext || model.settings.trigger == .doublePrevious {
+                    Stepper(value: $model.settings.pressWindow, in: 0.4...1.5, step: 0.1) {
+                        Text("Double-press window: \(model.settings.pressWindow.formatted(.number.precision(.fractionLength(1)))) s")
+                    }
+                }
+                Picker("Reach back", selection: $model.settings.captureSeconds) {
+                    Text("Server default").tag(Double?.none)
+                    ForEach(captures, id: \.self) { Text("\(Int($0)) seconds").tag(Double?.some($0)) }
+                }
+                Toggle("Confirmation chime", isOn: $model.settings.chime)
+            } header: {
+                Text("Snipping")
+            } footer: {
+                Text(
+                    "Cars send each ▶▶ press separately, so a double press works there. Most headsets turn a double click into a single ▶▶, so pick single press for those. A longer window is easier to hit but delays ordinary skips."
+                )
+            }
+
+            Section("Playback") {
+                Picker("Skip forward", selection: $model.settings.skipForward) {
+                    ForEach(skips, id: \.self) { Text("\(Int($0)) seconds").tag($0) }
+                }
+                Picker("Skip back", selection: $model.settings.skipBackward) {
+                    ForEach(skips, id: \.self) { Text("\(Int($0)) seconds").tag($0) }
+                }
+            }
+        }
+        .navigationTitle("Settings")
+    }
+
+    private func test() async {
+        testing = true
+        defer { testing = false }
+
+        if let abs = model.abs {
+            do {
+                let libraries = try await abs.libraries()
+                absStatus = "Connected. \(libraries.count) \(libraries.count == 1 ? "library" : "libraries")."
+            } catch {
+                absStatus = error.localizedDescription
+            }
+        } else {
+            absStatus = "Enter an address and an API key."
+        }
+
+        if let diple = model.diple {
+            do {
+                try await diple.verify()
+                dipleStatus = "Connected."
+                await model.flush()
+            } catch {
+                dipleStatus = error.localizedDescription
+            }
+        } else {
+            dipleStatus = "Enter an address."
+        }
+    }
+}
+
+private extension View {
+    func serverField() -> some View {
+        textInputAutocapitalization(.never)
+            .autocorrectionDisabled()
+            .keyboardType(.URL)
+    }
+}

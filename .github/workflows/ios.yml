@@ -1,0 +1,115 @@
+name: iOS
+
+# Opt-in only. A push builds when its commit message contains [build] (compile check)
+# or [testflight] (compile, sign, upload). Everything else is skipped before a Mac is used.
+on:
+  push:
+    branches: [main]
+    paths:
+      - "ios/**"
+      - ".github/workflows/ios.yml"
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: What to do
+        type: choice
+        options: [build, testflight]
+        default: build
+
+concurrency:
+  group: ios-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  gate:
+    runs-on: ubuntu-latest
+    outputs:
+      mode: ${{ steps.pick.outputs.mode }}
+    steps:
+      - id: pick
+        env:
+          INPUT_MODE: ${{ inputs.mode }}
+          MESSAGE: ${{ github.event.head_commit.message }}
+        run: |
+          mode=none
+          if [ -n "$INPUT_MODE" ]; then mode=$INPUT_MODE
+          elif printf '%s' "$MESSAGE" | grep -qF '[testflight]'; then mode=testflight
+          elif printf '%s' "$MESSAGE" | grep -qF '[build]'; then mode=build
+          fi
+          echo "mode=$mode" >> "$GITHUB_OUTPUT"
+          echo "mode: $mode"
+
+  core-tests:
+    needs: gate
+    if: needs.gate.outputs.mode != 'none'
+    runs-on: ubuntu-latest
+    container: swift:6.1
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Logic tests (Linux)
+        working-directory: ios
+        env:
+          DIPLE_CORE_ONLY: "1"
+        run: swift test
+
+  app:
+    needs: [gate, core-tests]
+    runs-on: macos-26
+    timeout-minutes: 25
+    defaults:
+      run:
+        working-directory: ios
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Generate Xcode project
+        run: |
+          xcodebuild -version
+          brew install xcodegen
+          xcodegen generate
+
+      - name: Compile
+        if: needs.gate.outputs.mode == 'build'
+        run: |
+          set -o pipefail
+          xcodebuild build \
+            -project Diple.xcodeproj -scheme Diple -configuration Release \
+            -destination 'generic/platform=iOS' \
+            CODE_SIGNING_ALLOWED=NO 2>&1 | tee "$RUNNER_TEMP/build.log" | grep -E "error:|warning: unre|BUILD|\*\*" || true
+          echo "---- errors ----"
+          grep -E "error:" "$RUNNER_TEMP/build.log" | sort -u || true
+          grep -q "BUILD SUCCEEDED" "$RUNNER_TEMP/build.log"
+
+      - name: Archive and upload to TestFlight
+        if: needs.gate.outputs.mode == 'testflight'
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
+        run: |
+          set -o pipefail
+          if [ -z "$ASC_KEY_ID" ] || [ -z "$ASC_ISSUER_ID" ] || [ -z "$ASC_KEY_P8" ]; then
+            echo "::error::Add the ASC_KEY_ID, ASC_ISSUER_ID and ASC_KEY_P8 repository secrets first."
+            exit 1
+          fi
+          key="$RUNNER_TEMP/AuthKey_$ASC_KEY_ID.p8"
+          printf '%s\n' "$ASC_KEY_P8" > "$key"
+          auth=(-allowProvisioningUpdates -authenticationKeyPath "$key" -authenticationKeyID "$ASC_KEY_ID" -authenticationKeyIssuerID "$ASC_ISSUER_ID")
+
+          xcodebuild archive \
+            -project Diple.xcodeproj -scheme Diple -configuration Release \
+            -destination 'generic/platform=iOS' \
+            -archivePath "$RUNNER_TEMP/Diple.xcarchive" \
+            CURRENT_PROJECT_VERSION="${{ github.run_number }}" \
+            "${auth[@]}" 2>&1 | tee "$RUNNER_TEMP/archive.log" | grep -E "error:|ARCHIVE|\*\*" || true
+          grep -q "ARCHIVE SUCCEEDED" "$RUNNER_TEMP/archive.log" || { grep -E "error" "$RUNNER_TEMP/archive.log" | sort -u | tail -40; exit 1; }
+
+          xcodebuild -exportArchive \
+            -archivePath "$RUNNER_TEMP/Diple.xcarchive" \
+            -exportOptionsPlist ExportOptions.plist \
+            -exportPath "$RUNNER_TEMP/export" \
+            "${auth[@]}" 2>&1 | tee "$RUNNER_TEMP/export.log" | tail -40
+          rm -f "$key"
+          grep -q "EXPORT SUCCEEDED" "$RUNNER_TEMP/export.log"
+          echo "Uploaded build ${{ github.run_number }}"

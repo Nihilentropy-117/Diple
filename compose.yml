@@ -1,0 +1,44 @@
+# Diple: snip service + STT worker. Runs beside Audiobookshelf and reads the same library folders.
+# Copy .env.example to .env and fill it in first.
+services:
+  diple:
+    build: ./server
+    restart: unless-stopped
+    # Must be able to write `.snips/` folders inside the library. Match the owner of your media files.
+    user: "${PUID:-1000}:${PGID:-1000}"
+    ports:
+      - "${DIPLE_PORT:-8787}:8787"
+    environment:
+      DIPLE_TOKEN: ${DIPLE_TOKEN:?set DIPLE_TOKEN in .env}
+      DIPLE_LIBRARY_ROOTS: /library/books,/library/podcasts
+      DIPLE_ABS_URL: ${ABS_URL:?set ABS_URL in .env}
+      DIPLE_ABS_TOKEN: ${ABS_TOKEN:?set ABS_TOKEN in .env}
+      # Audiobookshelf's container paths on the left, this container's on the right.
+      DIPLE_PATH_MAP: ${ABS_BOOKS_PATH:-/audiobooks}=/library/books,${ABS_PODCASTS_PATH:-/podcasts}=/library/podcasts
+      DIPLE_STT_URL: ${STT_URL:-http://stt:8000}
+      DIPLE_CAPTURE_S: ${CAPTURE_S:-45}
+    volumes:
+      - ./data/diple:/data
+      - ${BOOKS_DIR:?set BOOKS_DIR in .env}:/library/books
+      - ${PODCASTS_DIR:?set PODCASTS_DIR in .env}:/library/podcasts
+    depends_on:
+      - stt
+
+  # To run STT on another machine: start only this service there (docker compose up -d stt),
+  # publish its port, and set STT_URL=http://that-machine:8000 here.
+  stt:
+    build:
+      context: ./stt-worker
+      args:
+        CUDA: "${STT_CUDA:-0}"
+    restart: unless-stopped
+    environment:
+      STT_MODEL: ${STT_MODEL:-small.en}
+      STT_DEVICE: ${STT_DEVICE:-auto}
+      STT_COMPUTE_TYPE: ${STT_COMPUTE_TYPE:-int8}
+    volumes:
+      # Downloaded models are a cache: a named volume is fine.
+      - stt-models:/models
+
+volumes:
+  stt-models:

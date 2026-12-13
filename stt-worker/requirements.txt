@@ -1,0 +1,6 @@
+faster-whisper>=1.2,<2
+# faster-whisper 1.2 calls a PyAV option that av 19 removed.
+av>=15,<19
+fastapi>=0.115
+uvicorn[standard]>=0.30
+python-multipart>=0.0.9

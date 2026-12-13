@@ -1,0 +1,92 @@
+import DipleCore
+import SwiftUI
+
+struct RootView: View {
+    @EnvironmentObject private var model: AppModel
+    @Environment(\.scenePhase) private var scenePhase
+
+    var body: some View {
+        TabView {
+            NavigationStack { LibraryView() }
+                .withMiniPlayer()
+                .tabItem { Label("Library", systemImage: "books.vertical") }
+
+            NavigationStack { SnipsView() }
+                .withMiniPlayer()
+                .tabItem { Label("Snips", systemImage: "bookmark") }
+                .badge(model.pending.count)
+
+            NavigationStack { SettingsView() }
+                .tabItem { Label("Settings", systemImage: "gearshape") }
+        }
+        .sheet(isPresented: $model.showPlayer) {
+            PlayerView()
+        }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active {
+                Task { await model.flush() }
+            }
+        }
+    }
+}
+
+/// Compact transport bar that sits above the tab bar whenever something is loaded.
+struct MiniPlayer: View {
+    @EnvironmentObject private var model: AppModel
+    @EnvironmentObject private var player: Player
+
+    var body: some View {
+        if player.nowPlaying != nil || model.banner != nil {
+            VStack(spacing: 6) {
+                if let banner = model.banner {
+                    Text(banner)
+                        .font(.footnote.weight(.semibold))
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                if let info = player.nowPlaying {
+                    controls(info)
+                }
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 10)
+            .background(.bar)
+        }
+    }
+
+    private func controls(_ info: NowPlaying) -> some View {
+        HStack(spacing: 14) {
+            Button {
+                model.showPlayer = true
+            } label: {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(info.title).font(.subheadline.weight(.semibold)).lineLimit(1)
+                    Text("\(formatTime(player.position)) of \(formatTime(info.duration))")
+                        .font(.caption).foregroundStyle(.secondary).monospacedDigit()
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+
+            Button {
+                player.snip()
+            } label: {
+                Image(systemName: "bookmark.fill").font(.title3)
+            }
+            .accessibilityLabel("Snip")
+
+            Button {
+                player.toggle()
+            } label: {
+                Image(systemName: player.isPlaying ? "pause.fill" : "play.fill").font(.title2)
+            }
+            .accessibilityLabel(player.isPlaying ? "Pause" : "Play")
+        }
+    }
+}
+
+extension View {
+    func withMiniPlayer() -> some View {
+        safeAreaInset(edge: .bottom, spacing: 0) { MiniPlayer() }
+    }
+}

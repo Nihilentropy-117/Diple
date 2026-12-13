@@ -1,0 +1,5 @@
+/data/
+.env
+/server/target/
+__pycache__/
+.pytest_cache/

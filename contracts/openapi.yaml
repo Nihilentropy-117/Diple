@@ -1,0 +1,281 @@
+openapi: 3.1.0
+info:
+  title: Diple snip service
+  version: 0.1.0
+  description: |
+    Marks a moment in an audiobook or podcast and turns it into a sentence-aligned quote with an
+    audio clip. Clients send only *what was playing* and *where*; the server does the rest.
+
+    Every client (iOS, the later Linux app, Shortcuts) is generated from or written against this file.
+servers:
+  - url: http://localhost:8787
+security:
+  - bearer: []
+paths:
+  /healthz:
+    get:
+      summary: Liveness check
+      security: []
+      responses:
+        "200":
+          description: Up
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok: { type: boolean }
+  /v1/snips:
+    post:
+      summary: Create a snip
+      description: |
+        Returns immediately; processing happens in the background. Sending the same `id` again is
+        safe and returns the existing snip, so offline queues can retry blindly.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/CreateSnip" }
+      responses:
+        "202":
+          description: Accepted and queued
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Snip" }
+        "200":
+          description: This id already exists; the stored snip is returned unchanged
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Snip" }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+    get:
+      summary: List snips, newest first
+      description: The transcript `window` is omitted from list results. Fetch one snip to get it.
+      parameters:
+        - { name: item, in: query, schema: { type: string }, description: Audiobookshelf library item id }
+        - { name: episode, in: query, schema: { type: string }, description: Audiobookshelf episode id }
+        - { name: status, in: query, schema: { $ref: "#/components/schemas/Status" } }
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 1000, default: 100 } }
+        - { name: offset, in: query, schema: { type: integer, minimum: 0, default: 0 } }
+      responses:
+        "200":
+          description: Snips
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [snips]
+                properties:
+                  snips:
+                    type: array
+                    items: { $ref: "#/components/schemas/Snip" }
+        "401": { $ref: "#/components/responses/Error" }
+  /v1/snips/{id}:
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+    get:
+      summary: Fetch one snip, including its transcript window
+      responses:
+        "200":
+          description: Snip
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Snip" }
+        "404": { $ref: "#/components/responses/Error" }
+    patch:
+      summary: Edit the note or the boundaries
+      description: |
+        Changing `start_s` or `end_s` re-cuts the clip and rebuilds the text from the stored
+        transcript window. Only allowed once the snip is `ready`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/UpdateSnip" }
+      responses:
+        "200":
+          description: Updated snip
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Snip" }
+        "400": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+    delete:
+      summary: Delete a snip and its clip
+      responses:
+        "204": { description: Deleted }
+        "404": { $ref: "#/components/responses/Error" }
+  /v1/snips/{id}/clip:
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+    get:
+      summary: The audio clip (AAC in MP4). Supports Range requests.
+      description: Accepts `?token=` in place of the Authorization header, for audio players.
+      security:
+        - bearer: []
+        - queryToken: []
+      responses:
+        "200":
+          description: Clip audio
+          content:
+            audio/mp4:
+              schema: { type: string, format: binary }
+        "206": { description: Partial clip audio }
+        "404": { $ref: "#/components/responses/Error" }
+  /v1/snips/{id}/retry:
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+    post:
+      summary: Queue a snip for processing again
+      responses:
+        "202":
+          description: Queued
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Snip" }
+        "404": { $ref: "#/components/responses/Error" }
+  /v1/admin/reindex:
+    post:
+      summary: Rebuild the index from sidecar files in the library
+      responses:
+        "200":
+          description: Counts
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  indexed: { type: integer }
+                  requeued: { type: integer }
+components:
+  securitySchemes:
+    bearer:
+      type: http
+      scheme: bearer
+    queryToken:
+      type: apiKey
+      in: query
+      name: token
+  responses:
+    Error:
+      description: Error
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [error]
+            properties:
+              error: { type: string }
+  schemas:
+    Status:
+      type: string
+      enum: [pending, processing, ready, failed]
+    Source:
+      type: object
+      description: Exactly one of `abs_item_id` or `path`.
+      properties:
+        abs_item_id:
+          type: string
+          description: Audiobookshelf library item id
+        abs_episode_id:
+          type: string
+          description: Audiobookshelf episode id; required for podcasts
+        path:
+          type: string
+          description: Audio file path, absolute or relative to a library root
+    CreateSnip:
+      type: object
+      required: [source, position_s]
+      properties:
+        id:
+          type: string
+          format: uuid
+          description: Client-generated id. Makes retries idempotent.
+        source: { $ref: "#/components/schemas/Source" }
+        position_s:
+          type: number
+          minimum: 0
+          description: Playback position at the press, in seconds on the item's timeline
+        pressed_at:
+          type: string
+          format: date-time
+          description: When the button was pressed, by the client's clock
+        capture_s:
+          type: number
+          minimum: 5
+          maximum: 600
+          description: Seconds before the press the snip should cover. Server default applies if absent.
+        note: { type: string }
+    UpdateSnip:
+      type: object
+      properties:
+        note:
+          type: [string, "null"]
+          description: null clears the note
+        start_s: { type: number, minimum: 0 }
+        end_s: { type: number, minimum: 0 }
+    Media:
+      type: object
+      properties:
+        title: { type: string }
+        author: { type: string }
+        episode_title: { type: string }
+    FileRef:
+      type: object
+      description: The exact audio file the snip was cut from.
+      required: [root, rel_path, sha256, size, duration_s, track_start_s, offset_s]
+      properties:
+        root: { type: string, description: Library root on the server }
+        rel_path: { type: string, description: Path relative to the root }
+        sha256: { type: string, description: Content hash of the audio file when the snip was made }
+        size: { type: integer }
+        duration_s: { type: number }
+        track_start_s: { type: number, description: Where this file starts on the item's timeline }
+        offset_s: { type: number, description: Press position on this file's timeline }
+    Word:
+      type: object
+      required: [w, s, e]
+      properties:
+        w: { type: string }
+        s: { type: number, description: Start, seconds on the file's timeline }
+        e: { type: number, description: End, seconds on the file's timeline }
+    Window:
+      type: object
+      description: The transcribed stretch around the press.
+      required: [start_s, end_s, words]
+      properties:
+        start_s: { type: number }
+        end_s: { type: number }
+        language: { type: string }
+        words:
+          type: array
+          items: { $ref: "#/components/schemas/Word" }
+    Clip:
+      type: object
+      required: [file, duration_s]
+      properties:
+        file: { type: string, description: File name inside the .snips folder }
+        duration_s: { type: number }
+    Snip:
+      type: object
+      required: [id, status, attempts, created_at, updated_at, source, position_s, capture_s]
+      properties:
+        id: { type: string, format: uuid }
+        status: { $ref: "#/components/schemas/Status" }
+        error: { type: string, description: Why the last attempt failed }
+        attempts: { type: integer }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+        source: { $ref: "#/components/schemas/Source" }
+        position_s: { type: number }
+        capture_s: { type: number }
+        note: { type: string }
+        media: { $ref: "#/components/schemas/Media" }
+        file: { $ref: "#/components/schemas/FileRef" }
+        start_s: { type: number, description: Final clip start on the file's timeline }
+        end_s: { type: number, description: Final clip end on the file's timeline }
+        text: { type: string, description: The quote. Empty when no speech was found. }
+        window: { $ref: "#/components/schemas/Window" }
+        clip: { $ref: "#/components/schemas/Clip" }
