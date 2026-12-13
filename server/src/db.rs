@@ -17,6 +17,7 @@ pub struct ListFilter {
     pub abs_item_id: Option<String>,
     pub abs_episode_id: Option<String>,
     pub status: Option<Status>,
+    pub reviewed: Option<bool>,
     pub limit: u32,
     pub offset: u32,
 }
@@ -45,6 +46,8 @@ impl Db {
                  sha256 TEXT NOT NULL
              );",
         )?;
+        // Added after the first release; older databases gain the column here.
+        let _ = conn.execute("ALTER TABLE snips ADD COLUMN reviewed INTEGER NOT NULL DEFAULT 0", []);
         Ok(Db(Mutex::new(conn)))
     }
 
@@ -56,10 +59,10 @@ impl Db {
         let created = snip.created_at.to_offset(UtcOffset::UTC).format(&Rfc3339)?;
         let json = serde_json::to_string(snip)?;
         self.conn().execute(
-            "INSERT INTO snips (id, status, created_at, abs_item_id, abs_episode_id, file_rel, attempts, json)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+            "INSERT INTO snips (id, status, created_at, abs_item_id, abs_episode_id, file_rel, attempts, json, reviewed)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
              ON CONFLICT(id) DO UPDATE SET status=?2, created_at=?3, abs_item_id=?4, abs_episode_id=?5,
-                 file_rel=?6, attempts=?7, json=?8",
+                 file_rel=?6, attempts=?7, json=?8, reviewed=?9",
             params![
                 snip.id.to_string(),
                 snip.status.as_str(),
@@ -68,7 +71,8 @@ impl Db {
                 snip.source.abs_episode_id,
                 snip.file.as_ref().map(|f| f.rel_path.clone()),
                 snip.attempts,
-                json
+                json,
+                snip.reviewed_at.is_some()
             ],
         )?;
         Ok(())
@@ -115,6 +119,9 @@ impl Db {
         if let Some(v) = f.status {
             args.push(v.as_str().to_string());
             sql.push_str(&format!(" AND status = ?{}", args.len()));
+        }
+        if let Some(r) = f.reviewed {
+            sql.push_str(if r { " AND reviewed = 1" } else { " AND reviewed = 0" });
         }
         let limit = if f.limit == 0 { 100 } else { f.limit.min(1000) };
         sql.push_str(&format!(

@@ -178,9 +178,13 @@ async fn run(app: &Arc<App>, snip: &mut Snip) -> Result<()> {
     app.persist(snip).await?; // the snip now lives in its sidecar even if later steps fail
 
     // 2. Window to transcribe: the capture span plus context on both sides.
+    //    A requested wider window replaces the default one; it is transcribed whole, never stitched.
     let capture = snip.capture_s;
-    let win_start = (offset_s - capture - cfg.lookback_extra_s).max(0.0);
-    let win_end = (offset_s + cfg.lookahead_s).min(duration_s);
+    let (win_start, win_end) = match snip.pending_window {
+        Some(w) => (w.start_s.max(0.0), w.end_s.min(duration_s)),
+        None => ((offset_s - capture - cfg.lookback_extra_s).max(0.0), (offset_s + cfg.lookahead_s).min(duration_s)),
+    };
+    let regenerating = snip.pending_window.is_some() && snip.clip.is_some();
     if win_end - win_start < 0.2 {
         bail!("nothing to capture at {offset_s:.1}s");
     }
@@ -214,7 +218,17 @@ async fn run(app: &Arc<App>, snip: &mut Snip) -> Result<()> {
         language: result.language,
         words,
     });
+    snip.pending_window = None;
     let words = &snip.window.as_ref().expect("just set").words;
+
+    // A widened window keeps the boundaries the listener already has; only the text is rebuilt.
+    if regenerating {
+        if let (Some(start), Some(end)) = (snip.start_s, snip.end_s) {
+            snip.text = Some(snap::text_between(words, start, end));
+            snip.text_edited = false;
+            return Ok(());
+        }
+    }
 
     // 5. Sentence-aligned boundaries, or raw times when no speech was found.
     let (start, end, text) = match snap::select(words, offset_s, capture) {

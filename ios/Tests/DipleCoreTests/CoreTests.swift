@@ -242,3 +242,155 @@ actor Recorder {
     var values: [Double] = []
     func add(_ v: Double) { values.append(v) }
 }
+
+final class LibraryTests: XCTestCase {
+    func book(_ id: String, _ title: String, _ author: String, lf: String? = nil, series: String? = nil, seq: Double? = nil,
+              added: Double? = nil, dur: Double? = nil) -> ABSItemSummary {
+        ABSItemSummary(id: id, mediaType: "book", title: title, author: author, authorSort: lf, duration: dur,
+                       seriesName: series, seriesSequence: seq, addedAt: added.map { Date(timeIntervalSince1970: $0) })
+    }
+
+    lazy var shelf = [
+        book("1", "The Way of Kings", "Brandon Sanderson", lf: "Sanderson, Brandon", series: "Stormlight", seq: 1, added: 10, dur: 100),
+        book("2", "Words of Radiance", "Brandon Sanderson", lf: "Sanderson, Brandon", series: "Stormlight", seq: 2, added: 30, dur: 300),
+        book("3", "A Memory Called Empire", "Arkady Martine", lf: "Martine, Arkady", added: 20, dur: 200),
+        book("4", "Elantris", "Brandon Sanderson", lf: "Sanderson, Brandon", added: 5, dur: 50),
+    ]
+
+    func testSeriesLabelParsing() {
+        XCTAssertEqual(parseSeries("The Expanse #3")?.name, "The Expanse")
+        XCTAssertEqual(parseSeries("The Expanse #3")?.sequence, 3)
+        XCTAssertEqual(parseSeries("Discworld #2.5, Death #1")?.sequence, 2.5)
+        XCTAssertEqual(parseSeries("Standalone Saga")?.name, "Standalone Saga")
+        XCTAssertNil(parseSeries("Standalone Saga")?.sequence)
+        XCTAssertNil(parseSeries(nil))
+        XCTAssertNil(parseSeries(""))
+    }
+
+    func testTitleSortIgnoresArticles() {
+        let ids = LibrarySort.books(shelf, by: .title)[0].items.map(\.id)
+        XCTAssertEqual(ids, ["4", "3", "1", "2"])  // Elantris, Memory, Way, Words
+    }
+
+    func testAuthorGroupsUseLastNamesAndKeepSeriesInOrder() {
+        let groups = LibrarySort.books(shelf, by: .author)
+        XCTAssertEqual(groups.map(\.title), ["Arkady Martine", "Brandon Sanderson"])
+        XCTAssertEqual(groups[1].items.map(\.id), ["1", "2", "4"])
+    }
+
+    func testSeriesGroups() {
+        let groups = LibrarySort.books(shelf, by: .series)
+        XCTAssertEqual(groups.map(\.title), ["Stormlight", "Not in a series"])
+        XCTAssertEqual(groups[0].items.map(\.id), ["1", "2"])
+    }
+
+    func testDateAndLengthSorts() {
+        XCTAssertEqual(LibrarySort.books(shelf, by: .recentlyAdded)[0].items.map(\.id), ["2", "3", "1", "4"])
+        XCTAssertEqual(LibrarySort.books(shelf, by: .duration)[0].items.map(\.id), ["2", "3", "1", "4"])
+        let played = ["4": Date(timeIntervalSince1970: 99), "1": Date(timeIntervalSince1970: 50)]
+        XCTAssertEqual(LibrarySort.books(shelf, by: .recentlyPlayed, lastPlayed: played)[0].items.map(\.id), ["4", "1", "3", "2"])
+    }
+
+    func testEpisodeSorts() {
+        func ep(_ id: String, _ t: Double) -> ABSEpisode {
+            ABSEpisode(id: id, title: id, publishedAt: Date(timeIntervalSince1970: t), duration: 1, track: nil)
+        }
+        let eps = [ep("a", 1), ep("c", 3), ep("b", 2)]
+        XCTAssertEqual(LibrarySort.episodes(eps, by: .newest).map(\.id), ["c", "b", "a"])
+        XCTAssertEqual(LibrarySort.episodes(eps, by: .oldest).map(\.id), ["a", "b", "c"])
+        XCTAssertEqual(LibrarySort.episodes(eps, by: .unplayed, played: ["c"]).map(\.id), ["b", "a", "c"])
+    }
+
+    func testStoreRoundTrip() {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("diple-store-\(UUID().uuidString)")
+        let store = LibraryStore(directory: dir)
+        XCTAssertNil(store.loadSnapshot())
+        let libs = [ABSLibrary(id: "L1", name: "Books", mediaType: "book"), ABSLibrary(id: "L2", name: "Pods", mediaType: "podcast")]
+        let pod = ABSItemSummary(id: "p", mediaType: "podcast", title: "Show", author: "Host", episodeCount: 4)
+        store.save(LibrarySnapshot(libraries: libs, items: ["L1": shelf, "L2": [pod]]))
+        let back = LibraryStore(directory: dir).loadSnapshot()
+        XCTAssertEqual(back?.items(podcasts: false).count, 4)
+        XCTAssertEqual(back?.items(podcasts: true), [pod])
+
+        let detail = ABSItemDetail(
+            id: "li/odd id", mediaType: "podcast", title: "Show", author: "Host", duration: 0, tracks: [],
+            episodes: [ABSEpisode(id: "e", title: "E", publishedAt: nil, duration: 9,
+                                  track: ABSTrack(index: 1, startOffset: 0, duration: 9, contentUrl: "/x", mimeType: nil, ext: "mp3"))])
+        store.save(detail)
+        XCTAssertEqual(store.loadDetail(itemID: "li/odd id"), detail)
+        XCTAssertNil(store.loadDetail(itemID: "missing"))
+    }
+}
+
+final class EvictionTests: XCTestCase {
+    func entry(_ key: String, gb: Double, finished: Bool = false, played: Double? = nil, downloaded: Double = 0, protected: Bool = false) -> CacheEntry {
+        CacheEntry(key: key, bytes: Int64(gb * 1e9), finished: finished, lastPlayed: played.map { Date(timeIntervalSince1970: $0) },
+                   downloadedAt: Date(timeIntervalSince1970: downloaded), protected: protected)
+    }
+
+    func testNothingToDoUnderTheCapOrWithoutOne() {
+        let e = [entry("a", gb: 1), entry("b", gb: 1)]
+        XCTAssertEqual(Eviction.plan(e, capBytes: Int64(3e9)), [])
+        XCTAssertEqual(Eviction.plan(e, capBytes: nil), [])
+    }
+
+    func testFinishedGoFirstThenLeastRecentlyPlayed() {
+        let e = [
+            entry("recent", gb: 2, played: 300),
+            entry("stale", gb: 2, played: 100),
+            entry("done-new", gb: 1, finished: true, downloaded: 50),
+            entry("done-old", gb: 1, finished: true, downloaded: 10),
+            entry("never", gb: 2, downloaded: 20),
+        ]
+        // 8 GB held, cap 5: drop both finished (2), then the never-played one (2) to reach 4.
+        XCTAssertEqual(Eviction.plan(e, capBytes: Int64(5e9)), ["done-old", "done-new", "never"])
+        XCTAssertEqual(Eviction.plan(e, capBytes: Int64(7e9)), ["done-old"])
+    }
+
+    func testProtectedItemsSurviveEvenOverTheCap() {
+        let e = [entry("playing", gb: 4, protected: true), entry("pinned", gb: 4, finished: true, protected: true), entry("x", gb: 1)]
+        XCTAssertEqual(Eviction.plan(e, capBytes: Int64(2e9)), ["x"])
+    }
+
+    func testAutoDownloadPlan() {
+        let plan = Eviction.autoDownloadPlan(
+            episodes: ["e5", "e4", "e3", "e2", "e1"], keep: 3, downloaded: ["e4", "e2", "e1"],
+            autoDownloaded: ["e2", "e1"], protected: ["e1"])
+        XCTAssertEqual(plan.fetch, ["e5", "e3"])
+        XCTAssertEqual(plan.drop, ["e2"], "e1 is protected; manual downloads are never dropped")
+    }
+}
+
+final class TranscriptTests: XCTestCase {
+    let words: [TranscriptWord] = {
+        let spec: [(String, Double)] = [
+            ("Dr.", 0), ("Alvarez", 0.4), ("asked.", 0.8), ("It", 1.4), ("was", 1.8), ("not.", 2.2), ("Later", 5.0), ("on", 5.4),
+        ]
+        return spec.map { TranscriptWord(w: $0.0, s: $0.1, e: $0.1 + 0.35) }
+    }()
+
+    func testSentenceSplitting() {
+        let s = Transcript.sentences(words)
+        XCTAssertEqual(s.map(\.text), ["Dr. Alvarez asked.", "It was not.", "Later on"])
+        XCTAssertEqual(s[1].start, 1.4)
+        XCTAssertEqual(s[1].end, 2.55, accuracy: 1e-9)
+    }
+
+    func testSelectionAndText() {
+        let s = Transcript.sentences(words)
+        XCTAssertEqual(Transcript.selection(s, start: 1.2, end: 2.9), 1...1)
+        XCTAssertEqual(Transcript.selection(s, start: 0, end: 6), 0...2)
+        XCTAssertNil(Transcript.selection(s, start: 3, end: 4))
+        XCTAssertEqual(Transcript.text(words, from: 1.4, to: 2.55), "It was not.")
+    }
+
+    func testTapToGrowAndTrim() {
+        XCTAssertEqual(Transcript.toggle(0, in: 1...1), 0...1, "tap above grows upward")
+        XCTAssertEqual(Transcript.toggle(2, in: 0...1), 0...2, "tap below grows downward")
+        XCTAssertEqual(Transcript.toggle(0, in: 0...2), 1...2, "tap first trims it")
+        XCTAssertEqual(Transcript.toggle(2, in: 0...2), 0...1, "tap last trims it")
+        XCTAssertEqual(Transcript.toggle(1, in: 0...2), 0...2, "tap in the middle does nothing")
+        XCTAssertEqual(Transcript.toggle(1, in: 1...1), 1...1, "the last sentence cannot be trimmed away")
+        XCTAssertEqual(Transcript.toggle(4, in: nil), 4...4)
+    }
+}

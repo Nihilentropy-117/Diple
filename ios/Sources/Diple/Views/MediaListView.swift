@@ -1,0 +1,163 @@
+import DipleCore
+import SwiftUI
+
+/// The Audiobooks tab or the Podcasts tab: the cached library, sortable, with a downloaded-only filter.
+struct MediaListView: View {
+    let podcasts: Bool
+
+    @EnvironmentObject private var model: AppModel
+    @EnvironmentObject private var downloads: Downloads
+    @State private var search = ""
+
+    private var downloadedOnly: Bool {
+        podcasts ? model.settings.podcastsDownloadedOnly : model.settings.booksDownloadedOnly
+    }
+
+    private var downloadedItemIDs: Set<String> {
+        Set(downloads.manifests.values.map(\.itemID))
+    }
+
+    /// Library items of this kind. With no saved library at all, falls back to what is on the phone.
+    private var items: [ABSItemSummary] {
+        var all = model.library?.items(podcasts: podcasts) ?? fallbackFromDownloads
+        if downloadedOnly {
+            let local = downloadedItemIDs
+            all = all.filter { local.contains($0.id) }
+        }
+        let q = search.trimmingCharacters(in: .whitespaces).lowercased()
+        guard !q.isEmpty else { return all }
+        return all.filter {
+            $0.title.lowercased().contains(q) || $0.author.lowercased().contains(q) || ($0.seriesName ?? "").lowercased().contains(q)
+        }
+    }
+
+    private var fallbackFromDownloads: [ABSItemSummary] {
+        var seen = Set<String>()
+        return downloads.manifests.values.compactMap { m in
+            guard (m.episodeID != nil) == podcasts, seen.insert(m.itemID).inserted else { return nil }
+            return ABSItemSummary(
+                id: m.itemID, mediaType: podcasts ? "podcast" : "book", title: podcasts ? m.author : m.title,
+                author: podcasts ? "" : m.author, duration: podcasts ? nil : m.duration)
+        }
+    }
+
+    private var groups: [ItemGroup] {
+        if podcasts {
+            return [ItemGroup(title: "", items: LibrarySort.podcasts(items, by: model.settings.podcastSort, lastPlayed: model.lastPlayed))]
+        }
+        return LibrarySort.books(items, by: model.settings.bookSort, lastPlayed: model.lastPlayed)
+    }
+
+    var body: some View {
+        List {
+            if model.offline, let saved = model.library?.savedAt {
+                Section {
+                    Label(
+                        "Offline. Showing the library as of \(saved.formatted(date: .abbreviated, time: .shortened)).",
+                        systemImage: "wifi.slash"
+                    )
+                    .font(.footnote).foregroundStyle(.secondary)
+                }
+            }
+
+            if items.isEmpty {
+                Section { emptyState }
+            } else {
+                ForEach(groups) { group in
+                    Section {
+                        ForEach(group.items) { item in
+                            NavigationLink(value: item.id) { row(item) }
+                        }
+                    } header: {
+                        if !group.title.isEmpty { Text(group.title) }
+                    }
+                }
+            }
+        }
+        .navigationTitle(podcasts ? "Podcasts" : "Audiobooks")
+        .navigationDestination(for: String.self) { ItemView(itemID: $0) }
+        .searchable(text: $search)
+        .toolbar {
+            ToolbarItem(placement: .topBarLeading) {
+                if model.loadingLibrary { ProgressView() }
+            }
+            ToolbarItem(placement: .topBarTrailing) { sortMenu }
+        }
+        .refreshable { await model.refreshLibrary() }
+        .task(id: model.connectionID) {
+            if model.library == nil || !model.offline { await model.refreshLibrary() }
+        }
+    }
+
+    @ViewBuilder
+    private var emptyState: some View {
+        if !model.isConfigured && model.library == nil {
+            ContentUnavailableView(
+                "Connect Audiobookshelf", systemImage: "server.rack",
+                description: Text("Add your server address and API key in Settings."))
+        } else if downloadedOnly {
+            ContentUnavailableView(
+                "Nothing downloaded", systemImage: "arrow.down.circle",
+                description: Text("Turn off Downloaded only in the sort menu to see the whole library."))
+        } else if !search.isEmpty {
+            ContentUnavailableView.search(text: search)
+        } else if model.offline {
+            ContentUnavailableView {
+                Label("Can't reach the server", systemImage: "wifi.exclamationmark")
+            } description: {
+                Text("Nothing has been saved for offline use yet.")
+            } actions: {
+                Button("Try again") { Task { await model.refreshLibrary() } }
+            }
+        } else {
+            ContentUnavailableView(podcasts ? "No podcasts" : "No audiobooks", systemImage: "tray")
+        }
+    }
+
+    private var sortMenu: some View {
+        Menu {
+            if podcasts {
+                Picker("Sort by", selection: $model.settings.podcastSort) {
+                    ForEach(PodcastSort.allCases, id: \.self) { Text($0.label).tag($0) }
+                }
+                Toggle("Downloaded only", isOn: $model.settings.podcastsDownloadedOnly)
+            } else {
+                Picker("Sort by", selection: $model.settings.bookSort) {
+                    ForEach(BookSort.allCases, id: \.self) { Text($0.label).tag($0) }
+                }
+                Toggle("Downloaded only", isOn: $model.settings.booksDownloadedOnly)
+            }
+        } label: {
+            Image(systemName: downloadedOnly ? "line.3.horizontal.decrease.circle.fill" : "arrow.up.arrow.down")
+        }
+        .accessibilityLabel("Sort and filter")
+    }
+
+    private func row(_ item: ABSItemSummary) -> some View {
+        HStack(spacing: 12) {
+            CoverView(itemID: item.id)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(item.title).lineLimit(2)
+                Text(subtitle(item)).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+            }
+            Spacer(minLength: 0)
+            if downloadedItemIDs.contains(item.id) {
+                Image(systemName: "arrow.down.circle.fill").foregroundStyle(.secondary).font(.footnote)
+                    .accessibilityLabel("Downloaded")
+            }
+        }
+    }
+
+    private func subtitle(_ item: ABSItemSummary) -> String {
+        var parts: [String] = []
+        if !item.author.isEmpty { parts.append(item.author) }
+        if let series = item.seriesName, model.settings.bookSort != .series {
+            parts.append(item.seriesSequence.map { "\(series) #\($0.formatted())" } ?? series)
+        } else if let seq = item.seriesSequence {
+            parts.append("Book \(seq.formatted())")
+        }
+        if let n = item.episodeCount { parts.append("\(n) episode\(n == 1 ? "" : "s")") }
+        if let d = item.duration, d > 0 { parts.append(formatTime(d)) }
+        return parts.joined(separator: " · ")
+    }
+}

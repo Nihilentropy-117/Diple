@@ -1,0 +1,383 @@
+import DipleCore
+import SwiftUI
+
+/// Look a snip over before keeping it: listen, move its edges, pull in more transcript, fix the text.
+struct ReviewView: View {
+    let snipID: String
+
+    @EnvironmentObject private var model: AppModel
+    @EnvironmentObject private var mainPlayer: Player
+    @Environment(\.dismiss) private var dismiss
+    @StateObject private var audio = ClipPlayer()
+
+    @State private var detail: SnipDetail?
+    @State private var sentences: [TranscriptSentence] = []
+    @State private var selection: ClosedRange<Int>?
+    /// Edges set from the playhead; they override the sentence edges.
+    @State private var customStart: Double?
+    @State private var customEnd: Double?
+    @State private var boundsChanged = false
+    @State private var text = ""
+    @State private var textTouched = false
+    @State private var working: String?
+    @State private var errorText: String?
+    @State private var confirmExtend: ExtendSide?
+    @State private var confirmDiscard = false
+    @FocusState private var editing: Bool
+
+    enum ExtendSide: String, Identifiable {
+        case before, after
+        var id: String { rawValue }
+    }
+
+    private var window: SnipDetail.Window? { detail?.window }
+
+    /// Clip edges on the file's timeline, as they would be saved right now.
+    private var start: Double {
+        if let customStart { return customStart }
+        if boundsChanged, let sel = selection, sentences.indices.contains(sel.lowerBound) {
+            return max(window?.startS ?? 0, sentences[sel.lowerBound].start - 0.2)
+        }
+        return detail?.startS ?? window?.startS ?? 0
+    }
+
+    private var end: Double {
+        if let customEnd { return customEnd }
+        if boundsChanged, let sel = selection, sentences.indices.contains(sel.upperBound) {
+            return min(window?.endS ?? .greatestFiniteMagnitude, sentences[sel.upperBound].end + 0.35)
+        }
+        return detail?.endS ?? window?.endS ?? 0
+    }
+
+    private var playhead: Double { (window?.startS ?? 0) + audio.time }
+
+    var body: some View {
+        Group {
+            if let detail, let window = detail.window {
+                content(detail, window)
+            } else if let detail {
+                unavailable(detail)
+            } else if let errorText {
+                ContentUnavailableView {
+                    Label("Can't load this snip", systemImage: "wifi.exclamationmark")
+                } description: {
+                    Text(errorText)
+                } actions: {
+                    Button("Try again") { Task { await load() } }
+                }
+            } else {
+                ProgressView()
+            }
+        }
+        .navigationTitle(detail?.media?.episodeTitle ?? detail?.media?.title ?? "Snip")
+        .navigationBarTitleDisplayMode(.inline)
+        .task { await load() }
+        .onDisappear { audio.pause() }
+        .confirmationDialog(
+            "Transcribing more rebuilds the text from the new transcript. Your text edits will be replaced.",
+            isPresented: Binding(get: { confirmExtend != nil }, set: { if !$0 { confirmExtend = nil } }),
+            titleVisibility: .visible
+        ) {
+            Button("Transcribe 60 more seconds", role: .destructive) {
+                if let side = confirmExtend { Task { await extend(side) } }
+            }
+        }
+        .confirmationDialog("Discard this snip and its clip?", isPresented: $confirmDiscard, titleVisibility: .visible) {
+            Button("Discard", role: .destructive) { Task { await discard() } }
+        }
+    }
+
+    private func unavailable(_ detail: SnipDetail) -> some View {
+        ContentUnavailableView {
+            Label(detail.isBusy ? "Still processing" : "Nothing to review", systemImage: detail.isBusy ? "hourglass" : "exclamationmark.triangle")
+        } description: {
+            Text(detail.error ?? "The server has no transcript for this snip yet.")
+        } actions: {
+            Button("Refresh") { Task { await load() } }
+            Button("Discard", role: .destructive) { confirmDiscard = true }
+        }
+    }
+
+    private func content(_ detail: SnipDetail, _ window: SnipDetail.Window) -> some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 14) {
+                if let working {
+                    Label(working, systemImage: "hourglass").font(.footnote).foregroundStyle(.secondary)
+                }
+                if let errorText {
+                    Text(errorText).font(.footnote).foregroundStyle(.orange)
+                }
+
+                extendButton(.before, enabled: window.startS > 0.5)
+
+                VStack(alignment: .leading, spacing: 6) {
+                    ForEach(sentences) { sentence in
+                        sentenceRow(sentence)
+                    }
+                    if sentences.isEmpty {
+                        Text("No speech was found in this stretch.").foregroundStyle(.secondary)
+                    }
+                }
+
+                extendButton(.after, enabled: window.endS < (detail.file?.durationS ?? .greatestFiniteMagnitude) - 0.5)
+
+                Divider()
+
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack {
+                        Text("Quote text").font(.headline)
+                        Spacer()
+                        if textTouched {
+                            Button("Reset to transcript") {
+                                text = Transcript.text(window.words, from: start, to: end)
+                                textTouched = false
+                            }
+                            .font(.footnote)
+                        }
+                    }
+                    TextEditor(text: Binding(
+                        get: { text },
+                        set: {
+                            if $0 != text { textTouched = true }
+                            text = $0
+                        })
+                    )
+                    .focused($editing)
+                    .frame(minHeight: 140)
+                    .padding(6)
+                    .overlay(RoundedRectangle(cornerRadius: 8).stroke(.quaternary))
+                    Text("Editing changes only this text. The clip and the transcript stay as they are.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+
+                Button("Discard snip", role: .destructive) { confirmDiscard = true }
+                    .frame(maxWidth: .infinity)
+                    .padding(.top, 4)
+            }
+            .padding(16)
+        }
+        .scrollDismissesKeyboard(.interactively)
+        .safeAreaInset(edge: .bottom, spacing: 0) { controls(window) }
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                Button(detail.reviewedAt == nil ? "Approve" : "Save") { Task { await save() } }
+                    .bold()
+                    .disabled(working != nil)
+            }
+            ToolbarItemGroup(placement: .keyboard) {
+                Spacer()
+                Button("Done") { editing = false }
+            }
+        }
+    }
+
+    private func sentenceRow(_ sentence: TranscriptSentence) -> some View {
+        let mid = (sentence.start + sentence.end) / 2
+        let selected = mid >= start && mid <= end
+        let playing = audio.isPlaying && playhead >= sentence.start && playhead < sentence.end
+        return Button {
+            tap(sentence)
+        } label: {
+            Text(sentence.text)
+                .foregroundStyle(selected ? .primary : .secondary)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.vertical, 6)
+                .padding(.horizontal, 10)
+                .background(selected ? Color.accentColor.opacity(playing ? 0.32 : 0.16) : (playing ? Color.secondary.opacity(0.18) : .clear))
+                .clipShape(RoundedRectangle(cornerRadius: 8))
+        }
+        .buttonStyle(.plain)
+        .contextMenu {
+            Button("Play from here") {
+                audio.play(from: sentence.start - (window?.startS ?? 0))
+            }
+            Button("Start the snip here") { setStart(sentence.start - 0.2) }
+            Button("End the snip here") { setEnd(sentence.end + 0.35) }
+        }
+        .accessibilityHint(selected ? "In the snip. Tap the first or last sentence to trim it." : "Tap to extend the snip to here.")
+    }
+
+    private func extendButton(_ side: ExtendSide, enabled: Bool) -> some View {
+        Button {
+            if textTouched || detail?.textEdited == true {
+                confirmExtend = side
+            } else {
+                Task { await extend(side) }
+            }
+        } label: {
+            Label(
+                side == .before ? "Transcribe 60 seconds earlier" : "Transcribe 60 seconds later",
+                systemImage: side == .before ? "arrow.up.to.line" : "arrow.down.to.line"
+            )
+            .font(.footnote)
+            .frame(maxWidth: .infinity)
+        }
+        .buttonStyle(.bordered)
+        .disabled(!enabled || working != nil)
+    }
+
+    private func controls(_ window: SnipDetail.Window) -> some View {
+        let length = max(window.endS - window.startS, 1)
+        return VStack(spacing: 8) {
+            Slider(
+                value: Binding(get: { min(audio.time, length) }, set: { audio.seek(to: $0) }),
+                in: 0...length)
+            HStack {
+                Text(formatTime(playhead)).monospacedDigit()
+                Spacer()
+                Text("Snip: \(formatTime(start)) to \(formatTime(end)) · \(Int((end - start).rounded())) s").monospacedDigit()
+            }
+            .font(.caption).foregroundStyle(.secondary)
+            HStack(spacing: 10) {
+                Button("Start here") { setStart(playhead) }
+                    .disabled(playhead >= end - 0.5)
+                Spacer()
+                Button {
+                    audio.toggle()
+                } label: {
+                    Image(systemName: audio.isPlaying ? "pause.fill" : "play.fill").font(.title3)
+                }
+                .accessibilityLabel(audio.isPlaying ? "Pause" : "Play")
+                Button {
+                    audio.play(from: start - window.startS, to: end - window.startS)
+                } label: {
+                    Label("Play snip", systemImage: "bookmark.fill")
+                }
+                Spacer()
+                Button("End here") { setEnd(playhead) }
+                    .disabled(playhead <= start + 0.5)
+            }
+            .buttonStyle(.bordered)
+            .font(.footnote)
+            if audio.failed {
+                Text("The audio for this stretch couldn't be loaded. The server may be out of reach.")
+                    .font(.caption).foregroundStyle(.orange)
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 10)
+        .background(.bar)
+    }
+
+    // MARK: Editing the range
+
+    private func boundsDidChange() {
+        boundsChanged = true
+        if !textTouched, let window {
+            text = Transcript.text(window.words, from: start, to: end)
+        }
+    }
+
+    private func tap(_ sentence: TranscriptSentence) {
+        let current = Transcript.selection(sentences, start: start, end: end)
+        selection = Transcript.toggle(sentence.index, in: current)
+        customStart = nil
+        customEnd = nil
+        boundsDidChange()
+    }
+
+    private func setStart(_ value: Double) {
+        guard let window else { return }
+        let pinnedEnd = end
+        customStart = min(max(window.startS, value), pinnedEnd - 0.5)
+        customEnd = pinnedEnd
+        boundsDidChange()
+    }
+
+    private func setEnd(_ value: Double) {
+        guard let window else { return }
+        let pinnedStart = start
+        customEnd = max(min(window.endS, value), pinnedStart + 0.5)
+        customStart = pinnedStart
+        boundsDidChange()
+    }
+
+    // MARK: Server calls
+
+    private func apply(_ fresh: SnipDetail) {
+        detail = fresh
+        sentences = Transcript.sentences(fresh.window?.words ?? [])
+        selection = nil
+        customStart = nil
+        customEnd = nil
+        boundsChanged = false
+        text = fresh.text ?? ""
+        textTouched = false
+        if let url = model.diple?.windowAudioURL(id: fresh.id), fresh.window != nil {
+            audio.load(url)
+        }
+    }
+
+    private func load() async {
+        guard let diple = model.diple else {
+            errorText = "Add your Diple server in Settings."
+            return
+        }
+        mainPlayer.pause()
+        do {
+            apply(try await diple.snip(id: snipID))
+            errorText = nil
+        } catch {
+            errorText = error.localizedDescription
+        }
+    }
+
+    /// The changes on screen as one update. Text is sent only when it was typed, so a moved
+    /// range otherwise gets its text straight from the server's transcript.
+    private func pendingUpdate(reviewed: Bool?) -> SnipUpdate {
+        SnipUpdate(
+            startS: boundsChanged ? start : nil,
+            endS: boundsChanged ? end : nil,
+            text: textTouched ? text : nil,
+            reviewed: reviewed)
+    }
+
+    private func save() async {
+        guard let diple = model.diple else { return }
+        working = boundsChanged ? "Cutting the new clip…" : "Saving…"
+        defer { working = nil }
+        do {
+            _ = try await diple.update(id: snipID, pendingUpdate(reviewed: true))
+            dismiss()
+        } catch {
+            errorText = error.localizedDescription
+        }
+    }
+
+    private func extend(_ side: ExtendSide) async {
+        guard let diple = model.diple else { return }
+        confirmExtend = nil
+        working = "Transcribing 60 more seconds. This can take a minute…"
+        defer { working = nil }
+        do {
+            // Keep any moved edges: they are saved first, then the wider transcript is built around them.
+            if boundsChanged {
+                _ = try await diple.update(id: snipID, SnipUpdate(startS: start, endS: end))
+            }
+            try await diple.extend(id: snipID, before: side == .before ? 60 : 0, after: side == .after ? 60 : 0)
+            audio.reset()
+            for _ in 0..<300 {
+                try await Task.sleep(nanoseconds: 1_000_000_000)
+                let fresh = try await diple.snip(id: snipID)
+                if !fresh.isBusy {
+                    apply(fresh)
+                    errorText = fresh.isReady ? nil : (fresh.error ?? "The wider transcript failed.")
+                    return
+                }
+            }
+            errorText = "Still transcribing. Pull to refresh the Snips list in a moment."
+        } catch {
+            errorText = error.localizedDescription
+        }
+    }
+
+    private func discard() async {
+        guard let diple = model.diple else { return }
+        do {
+            try await diple.delete(id: snipID)
+            dismiss()
+        } catch {
+            errorText = error.localizedDescription
+        }
+    }
+}

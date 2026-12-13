@@ -134,6 +134,11 @@ impl Config {
         self.data_dir.join("diple.db")
     }
 
+    /// Window audio cut on demand for the review screen. Safe to delete at any time.
+    pub fn cache_dir(&self) -> PathBuf {
+        self.data_dir.join("cache")
+    }
+
     pub fn tmp_dir(&self) -> PathBuf {
         self.data_dir.join("tmp")
     }

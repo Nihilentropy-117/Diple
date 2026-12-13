@@ -136,6 +136,25 @@ pub struct Snip {
     pub window: Option<Window>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub clip: Option<Clip>,
+    /// Set once the listener has looked the snip over and kept it.
+    #[serde(default, skip_serializing_if = "Option::is_none", with = "time::serde::rfc3339::option")]
+    pub reviewed_at: Option<OffsetDateTime>,
+    /// True when `text` was typed by the listener rather than taken from the transcript.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub text_edited: bool,
+    /// A wider window that has been requested and not transcribed yet.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pending_window: Option<Span>,
+}
+
+fn is_false(b: &bool) -> bool {
+    !*b
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
+pub struct Span {
+    pub start_s: f64,
+    pub end_s: f64,
 }
 
 impl Snip {
@@ -189,6 +208,20 @@ pub struct UpdateSnip {
     pub start_s: Option<f64>,
     #[serde(default)]
     pub end_s: Option<f64>,
+    /// Replaces the quote text only. The clip and the transcript are left alone.
+    #[serde(default)]
+    pub text: Option<String>,
+    #[serde(default)]
+    pub reviewed: Option<bool>,
+}
+
+/// Ask for more transcript on either side. The whole wider window is transcribed afresh.
+#[derive(Deserialize, Debug, Default)]
+pub struct ExtendSnip {
+    #[serde(default)]
+    pub before_s: Option<f64>,
+    #[serde(default)]
+    pub after_s: Option<f64>,
 }
 
 fn double_option<'de, D, T>(d: D) -> Result<Option<Option<T>>, D::Error>

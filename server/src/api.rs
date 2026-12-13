@@ -17,7 +17,8 @@ use uuid::Uuid;
 
 use crate::{
     db::ListFilter,
-    model::{CreateSnip, Snip, Status, UpdateSnip},
+    audio,
+    model::{CreateSnip, ExtendSnip, Snip, Span, Status, UpdateSnip},
     pipeline::{self, App},
     sidecar, snap,
 };
@@ -98,6 +99,8 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/snips", post(create).get(list))
         .route("/snips/{id}", get(fetch).patch(update).delete(remove))
         .route("/snips/{id}/clip", get(clip))
+        .route("/snips/{id}/window", get(window_audio))
+        .route("/snips/{id}/extend", post(extend))
         .route("/snips/{id}/retry", post(retry))
         .route("/admin/reindex", post(reindex))
         .layer(middleware::from_fn_with_state(app.clone(), auth));
@@ -157,6 +160,9 @@ async fn create(
         text: None,
         window: None,
         clip: None,
+        reviewed_at: None,
+        text_edited: false,
+        pending_window: None,
     };
     app.db.upsert(&snip)?;
     app.enqueue(snip.id);
@@ -168,6 +174,7 @@ struct ListParams {
     item: Option<String>,
     episode: Option<String>,
     status: Option<Status>,
+    reviewed: Option<bool>,
     limit: Option<u32>,
     offset: Option<u32>,
 }
@@ -180,6 +187,7 @@ async fn list(
         abs_item_id: p.item,
         abs_episode_id: p.episode,
         status: p.status,
+        reviewed: p.reviewed,
         limit: p.limit.unwrap_or(100),
         offset: p.offset.unwrap_or(0),
     })?;
@@ -232,7 +240,23 @@ async fn update(
         if let Some(w) = &snip.window {
             // Outside the transcribed window there are no words; the text covers what is known.
             snip.text = Some(snap::text_between(&w.words, start, end));
+            snip.text_edited = false;
         }
+    }
+    if let Some(text) = body.text {
+        // Text edits stay on the text: the clip and the transcript window are untouched.
+        let text = text.trim().to_string();
+        let auto = match (&snip.window, snip.start_s, snip.end_s) {
+            (Some(w), Some(s), Some(e)) => Some(snap::text_between(&w.words, s, e)),
+            _ => None,
+        };
+        snip.text_edited = auto.as_deref() != Some(text.as_str());
+        snip.text = Some(text);
+    }
+    match body.reviewed {
+        Some(true) if snip.reviewed_at.is_none() => snip.reviewed_at = Some(OffsetDateTime::now_utc()),
+        Some(false) => snip.reviewed_at = None,
+        _ => {}
     }
     app.persist(&mut snip).await?;
     Ok(Json(snip))
@@ -243,6 +267,7 @@ async fn remove(State(app): State<Arc<App>>, Path(id): Path<Uuid>) -> ApiResult<
     let _guard = app.files.lock().await;
     sidecar::remove(&app.cfg, &snip)?;
     app.db.delete(id)?;
+    clear_window_cache(&app, id, None).await;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -263,6 +288,75 @@ async fn clip(
     match ServeFile::new(path).oneshot(req).await {
         Ok(resp) => Ok(resp.into_response()),
         Err(e) => Err(ApiError::Internal(anyhow::anyhow!("serve clip: {e}"))),
+    }
+}
+
+/// Transcribe further out on either side, then rebuild the snip from the whole wider window.
+async fn extend(
+    State(app): State<Arc<App>>,
+    Path(id): Path<Uuid>,
+    Json(body): Json<ExtendSnip>,
+) -> ApiResult<(StatusCode, Json<Snip>)> {
+    let mut snip = load(&app, id)?;
+    let (Some(file), Some(window)) = (snip.file.clone(), snip.window.as_ref()) else {
+        return Err(ApiError::Conflict("the snip has no transcript window yet".into()));
+    };
+    if matches!(snip.status, Status::Pending | Status::Processing) {
+        return Err(ApiError::Conflict("the snip is still being processed".into()));
+    }
+    let before = body.before_s.unwrap_or(0.0);
+    let after = body.after_s.unwrap_or(0.0);
+    if !(0.0..=300.0).contains(&before) || !(0.0..=300.0).contains(&after) || before + after <= 0.0 {
+        return Err(ApiError::BadRequest("before_s and after_s must be 0 to 300, and not both zero".into()));
+    }
+    let start = (window.start_s - before).max(0.0);
+    let end = (window.end_s + after).min(file.duration_s);
+    if start >= window.start_s - 0.5 && end <= window.end_s + 0.5 {
+        return Err(ApiError::Conflict("the window already reaches the edge of the file in that direction".into()));
+    }
+    if end - start > 1200.0 {
+        return Err(ApiError::BadRequest("a transcript window may be at most 20 minutes long".into()));
+    }
+    snip.pending_window = Some(Span { start_s: start, end_s: end });
+    snip.status = Status::Pending;
+    snip.error = None;
+    snip.attempts = 0;
+    app.persist(&mut snip).await?;
+    app.enqueue(id);
+    Ok((StatusCode::ACCEPTED, Json(snip.summary())))
+}
+
+async fn clear_window_cache(app: &App, id: Uuid, keep: Option<&std::path::Path>) {
+    let Ok(mut dir) = tokio::fs::read_dir(app.cfg.cache_dir()).await else { return };
+    let prefix = format!("{id}-");
+    while let Ok(Some(entry)) = dir.next_entry().await {
+        let path = entry.path();
+        let ours = entry.file_name().to_string_lossy().starts_with(&prefix);
+        if ours && keep != Some(path.as_path()) {
+            let _ = tokio::fs::remove_file(path).await;
+        }
+    }
+}
+
+/// Audio of the whole transcript window, so the review screen can seek beyond the clip.
+/// Cut on first request and cached; the cache is disposable.
+async fn window_audio(State(app): State<Arc<App>>, Path(id): Path<Uuid>, req: Request) -> ApiResult<Response> {
+    let snip = load(&app, id)?;
+    let (Some(file), Some(window)) = (&snip.file, &snip.window) else { return Err(ApiError::NotFound) };
+    let dir = app.cfg.cache_dir();
+    tokio::fs::create_dir_all(&dir).await.map_err(|e| ApiError::Internal(e.into()))?;
+    let name = format!("{id}-{}-{}.m4a", (window.start_s * 1000.0) as u64, (window.end_s * 1000.0) as u64);
+    let path = dir.join(name);
+    if !path.is_file() {
+        let src = file.abs_path();
+        let exact = audio::exact_seek(&src, app.cfg.seek_mode);
+        audio::cut_clip(&src, window.start_s, window.end_s - window.start_s, &path, exact, &app.cfg.clip_bitrate)
+            .await?;
+        clear_window_cache(&app, id, Some(&path)).await;
+    }
+    match ServeFile::new(path).oneshot(req).await {
+        Ok(resp) => Ok(resp.into_response()),
+        Err(e) => Err(ApiError::Internal(anyhow::anyhow!("serve window audio: {e}"))),
     }
 }
 

@@ -12,8 +12,21 @@ public struct AppSettings: Codable, Equatable, Sendable {
     public var skipBackward: Double = 15
     public var playbackRate: Double = 1.0
     public var chime: Bool = true
+    public var bookSort: BookSort = .title
+    public var podcastSort: PodcastSort = .title
+    public var episodeSort: EpisodeSort = .newest
+    public var booksDownloadedOnly: Bool = false
+    public var podcastsDownloadedOnly: Bool = false
+    /// Shows whose new episodes download on their own.
+    public var autoDownloadShows: [String] = []
+    /// How many of each show's newest episodes the auto-downloader keeps.
+    public var autoKeepCount: Int = 3
+    /// Download cache limit in gigabytes. nil means no limit.
+    public var cacheCapGB: Double? = nil
 
     public init() {}
+
+    public var cacheCapBytes: Int64? { cacheCapGB.map { Int64($0 * 1_000_000_000) } }
 
     public var absURL: URL? { normalizeServerURL(absAddress) }
     public var dipleURL: URL? { normalizeServerURL(dipleAddress) }
@@ -31,6 +44,14 @@ public struct AppSettings: Codable, Equatable, Sendable {
         skipBackward = try c.decodeIfPresent(Double.self, forKey: .skipBackward) ?? d.skipBackward
         playbackRate = try c.decodeIfPresent(Double.self, forKey: .playbackRate) ?? d.playbackRate
         chime = try c.decodeIfPresent(Bool.self, forKey: .chime) ?? d.chime
+        bookSort = (try? c.decodeIfPresent(BookSort.self, forKey: .bookSort)) ?? d.bookSort
+        podcastSort = (try? c.decodeIfPresent(PodcastSort.self, forKey: .podcastSort)) ?? d.podcastSort
+        episodeSort = (try? c.decodeIfPresent(EpisodeSort.self, forKey: .episodeSort)) ?? d.episodeSort
+        booksDownloadedOnly = try c.decodeIfPresent(Bool.self, forKey: .booksDownloadedOnly) ?? false
+        podcastsDownloadedOnly = try c.decodeIfPresent(Bool.self, forKey: .podcastsDownloadedOnly) ?? false
+        autoDownloadShows = try c.decodeIfPresent([String].self, forKey: .autoDownloadShows) ?? []
+        autoKeepCount = try c.decodeIfPresent(Int.self, forKey: .autoKeepCount) ?? d.autoKeepCount
+        cacheCapGB = try c.decodeIfPresent(Double.self, forKey: .cacheCapGB)
     }
 }
 

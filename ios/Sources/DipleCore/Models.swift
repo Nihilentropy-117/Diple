@@ -2,7 +2,7 @@ import Foundation
 
 // MARK: - Audiobookshelf
 
-public struct ABSLibrary: Decodable, Identifiable, Equatable, Sendable {
+public struct ABSLibrary: Codable, Identifiable, Equatable, Sendable {
     public let id: String
     public let name: String
     public let mediaType: String
@@ -10,13 +10,37 @@ public struct ABSLibrary: Decodable, Identifiable, Equatable, Sendable {
     public var isPodcast: Bool { mediaType == "podcast" }
 }
 
-public struct ABSItemSummary: Identifiable, Equatable, Sendable {
+public struct ABSItemSummary: Codable, Identifiable, Equatable, Sendable {
     public let id: String
     public let mediaType: String
     public let title: String
     public let author: String
+    /// "Last, First" when the server provides it; used only for sorting.
+    public let authorSort: String?
     public let duration: Double?
     public let episodeCount: Int?
+    public let seriesName: String?
+    public let seriesSequence: Double?
+    public let addedAt: Date?
+    public let updatedAt: Date?
+
+    public init(
+        id: String, mediaType: String, title: String, author: String, authorSort: String? = nil, duration: Double? = nil,
+        episodeCount: Int? = nil, seriesName: String? = nil, seriesSequence: Double? = nil, addedAt: Date? = nil,
+        updatedAt: Date? = nil
+    ) {
+        self.id = id
+        self.mediaType = mediaType
+        self.title = title
+        self.author = author
+        self.authorSort = authorSort
+        self.duration = duration
+        self.episodeCount = episodeCount
+        self.seriesName = seriesName
+        self.seriesSequence = seriesSequence
+        self.addedAt = addedAt
+        self.updatedAt = updatedAt
+    }
 
     public var isPodcast: Bool { mediaType == "podcast" }
 }
@@ -42,7 +66,7 @@ public struct ABSTrack: Codable, Equatable, Sendable {
     }
 }
 
-public struct ABSEpisode: Identifiable, Equatable, Sendable {
+public struct ABSEpisode: Codable, Identifiable, Equatable, Sendable {
     public let id: String
     public let title: String
     public let publishedAt: Date?
@@ -51,7 +75,7 @@ public struct ABSEpisode: Identifiable, Equatable, Sendable {
     public let track: ABSTrack?
 }
 
-public struct ABSItemDetail: Equatable, Sendable {
+public struct ABSItemDetail: Codable, Equatable, Sendable {
     public let id: String
     public let mediaType: String
     public let title: String
@@ -76,7 +100,10 @@ public struct ABSProgress: Equatable, Sendable {
 struct RawMetadata: Decodable {
     let title: String?
     let authorName: String?
+    let authorNameLF: String?
     let author: String?
+    /// Present in list responses, e.g. "The Expanse #3".
+    let seriesName: String?
 }
 
 struct RawFileMeta: Decodable {
@@ -120,7 +147,21 @@ struct RawMedia: Decodable {
 struct RawItem: Decodable {
     let id: String
     let mediaType: String?
+    let addedAt: Double?
+    let updatedAt: Double?
     let media: RawMedia?
+}
+
+/// Split Audiobookshelf's "Name #3" series label. Only the first series is used when a book has several.
+public func parseSeries(_ label: String?) -> (name: String, sequence: Double?)? {
+    guard let first = label?.split(separator: ",").first.map({ $0.trimmingCharacters(in: .whitespaces) }), !first.isEmpty
+    else { return nil }
+    if let hash = first.range(of: " #", options: .backwards) {
+        let name = String(first[..<hash.lowerBound]).trimmingCharacters(in: .whitespaces)
+        let seq = Double(first[hash.upperBound...].trimmingCharacters(in: .whitespaces))
+        if !name.isEmpty { return (name, seq) }
+    }
+    return (first, nil)
 }
 
 struct RawLibraries: Decodable {
@@ -169,13 +210,19 @@ extension ABSTrack {
 extension ABSItemSummary {
     init(raw: RawItem) {
         let meta = raw.media?.metadata
+        let series = parseSeries(meta?.seriesName)
         self.init(
             id: raw.id,
             mediaType: raw.mediaType ?? "book",
             title: meta?.title ?? "Untitled",
             author: meta?.authorName ?? meta?.author ?? "",
+            authorSort: meta?.authorNameLF,
             duration: raw.media?.duration,
-            episodeCount: raw.media?.numEpisodes
+            episodeCount: raw.media?.numEpisodes,
+            seriesName: series?.name,
+            seriesSequence: series?.sequence,
+            addedAt: raw.addedAt.map { Date(timeIntervalSince1970: $0 / 1000) },
+            updatedAt: raw.updatedAt.map { Date(timeIntervalSince1970: $0 / 1000) }
         )
     }
 }
@@ -294,13 +341,19 @@ public struct SnipSummary: Decodable, Identifiable, Equatable, Sendable {
     public let positionS: Double
     public let startS: Double?
     public let endS: Double?
+    public let reviewedAt: String?
+    public let textEdited: Bool?
 
     enum CodingKeys: String, CodingKey {
         case id, status, error, text, note, media
         case positionS = "position_s"
         case startS = "start_s"
         case endS = "end_s"
+        case reviewedAt = "reviewed_at"
+        case textEdited = "text_edited"
     }
+
+    public var isReviewed: Bool { reviewedAt != nil }
 
     public var isReady: Bool { status == "ready" }
     public var isFailed: Bool { status == "failed" }
@@ -313,4 +366,86 @@ public struct SnipSummary: Decodable, Identifiable, Equatable, Sendable {
 
 struct RawSnipList: Decodable {
     let snips: [SnipSummary]
+}
+
+/// One transcribed word; times are seconds on the audio file's timeline.
+public struct TranscriptWord: Codable, Equatable, Sendable {
+    public let w: String
+    public let s: Double
+    public let e: Double
+
+    public init(w: String, s: Double, e: Double) {
+        self.w = w
+        self.s = s
+        self.e = e
+    }
+}
+
+/// A snip with everything the review screen needs.
+public struct SnipDetail: Decodable, Identifiable, Equatable, Sendable {
+    public struct Window: Decodable, Equatable, Sendable {
+        public let startS: Double
+        public let endS: Double
+        public let words: [TranscriptWord]
+
+        enum CodingKeys: String, CodingKey {
+            case words
+            case startS = "start_s"
+            case endS = "end_s"
+        }
+    }
+
+    public struct File: Decodable, Equatable, Sendable {
+        public let durationS: Double
+        public let offsetS: Double
+
+        enum CodingKeys: String, CodingKey {
+            case durationS = "duration_s"
+            case offsetS = "offset_s"
+        }
+    }
+
+    public let id: String
+    public let status: String
+    public let error: String?
+    public let text: String?
+    public let media: SnipSummary.Media?
+    public let startS: Double?
+    public let endS: Double?
+    public let window: Window?
+    public let file: File?
+    public let reviewedAt: String?
+    public let textEdited: Bool?
+
+    enum CodingKeys: String, CodingKey {
+        case id, status, error, text, media, window, file
+        case startS = "start_s"
+        case endS = "end_s"
+        case reviewedAt = "reviewed_at"
+        case textEdited = "text_edited"
+    }
+
+    public var isReady: Bool { status == "ready" }
+    public var isBusy: Bool { status == "pending" || status == "processing" }
+}
+
+/// Changes sent when a snip is reviewed. nil fields are left as they are.
+public struct SnipUpdate: Encodable, Equatable, Sendable {
+    public var startS: Double?
+    public var endS: Double?
+    public var text: String?
+    public var reviewed: Bool?
+
+    enum CodingKeys: String, CodingKey {
+        case text, reviewed
+        case startS = "start_s"
+        case endS = "end_s"
+    }
+
+    public init(startS: Double? = nil, endS: Double? = nil, text: String? = nil, reviewed: Bool? = nil) {
+        self.startS = startS
+        self.endS = endS
+        self.text = text
+        self.reviewed = reviewed
+    }
 }

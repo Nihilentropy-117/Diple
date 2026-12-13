@@ -81,10 +81,12 @@ final class LiveTests: XCTestCase {
         XCTAssertEqual(epResp.statusCode, 206)
 
         // Progress round trip, for a book and for an episode.
-        try await abs.saveProgress(itemID: book.id, episodeID: nil, currentTime: 42.5, duration: book.duration)
+        // A fresh value each run: the server only stamps a new time when the position changes.
+        let spot = Double(Int(Date().timeIntervalSince1970) % 50) + 10.5
+        try await abs.saveProgress(itemID: book.id, episodeID: nil, currentTime: spot, duration: book.duration)
         let fetched = try await abs.progress(itemID: book.id, episodeID: nil)
         let saved = try XCTUnwrap(fetched)
-        XCTAssertEqual(saved.currentTime, 42.5, accuracy: 0.01)
+        XCTAssertEqual(saved.currentTime, spot, accuracy: 0.01)
         XCTAssertFalse(saved.isFinished)
         let stamp = try XCTUnwrap(saved.lastUpdate)
         XCTAssertLessThan(abs_(stamp.timeIntervalSinceNow), 60)
@@ -141,6 +143,51 @@ final class LiveTests: XCTestCase {
         XCTAssertEqual(snip.sourceLabel, "\(pod.title) · \(episode.title)")
         let recent = try await l.diple.recent(limit: 5)
         XCTAssertTrue(recent.contains { $0.id == request.id })
+
+        // Review flow: full detail, text edit, approve, extend, window audio, discard.
+        let detail = try await l.diple.snip(id: request.id)
+        let window = try XCTUnwrap(detail.window)
+        XCTAssertFalse(window.words.isEmpty)
+        let sentences = Transcript.sentences(window.words)
+        XCTAssertNotNil(Transcript.selection(sentences, start: try XCTUnwrap(detail.startS), end: try XCTUnwrap(detail.endS)))
+        XCTAssertGreaterThan(try XCTUnwrap(detail.file).durationS, 90)
+
+        let edited = try await l.diple.update(id: request.id, SnipUpdate(text: "Edited quote.", reviewed: true))
+        XCTAssertEqual(edited.text, "Edited quote.")
+        XCTAssertEqual(edited.textEdited, true)
+        XCTAssertNotNil(edited.reviewedAt)
+        XCTAssertEqual(edited.startS, detail.startS, "text edits never move the clip")
+        let saved = try await l.diple.recent(limit: 50, reviewed: true)
+        XCTAssertTrue(saved.contains { $0.id == request.id && $0.isReviewed })
+        let toReview = try await l.diple.recent(limit: 50, reviewed: false)
+        XCTAssertFalse(toReview.contains { $0.id == request.id })
+
+        try await l.diple.extend(id: request.id, after: 30)
+        var wider: SnipDetail?
+        for _ in 0..<240 {
+            let d = try await l.diple.snip(id: request.id)
+            if !d.isBusy {
+                wider = d
+                break
+            }
+            try await Task.sleep(nanoseconds: 500_000_000)
+        }
+        let after = try XCTUnwrap(wider)
+        XCTAssertTrue(after.isReady, after.error ?? "")
+        XCTAssertEqual(try XCTUnwrap(after.window).endS, window.endS + 30, accuracy: 0.5)
+        XCTAssertEqual(after.startS, detail.startS)
+        XCTAssertNotEqual(after.textEdited, true, "regenerating replaces the edited text")
+
+        let moved = try await l.diple.update(id: request.id, SnipUpdate(endS: window.endS + 20))
+        XCTAssertEqual(moved.endS ?? 0, window.endS + 20, accuracy: 0.01)
+
+        let (audio, audioResp) = try await fetch(try XCTUnwrap(l.diple.windowAudioURL(id: request.id)), headers: [:])
+        XCTAssertEqual(audioResp.statusCode, 200)
+        XCTAssertGreaterThan(audio.count, 10_000)
+
+        try await l.diple.delete(id: request.id)
+        let gone = try await l.diple.recent(limit: 50)
+        XCTAssertFalse(gone.contains { $0.id == request.id })
 
         // A wrong token is reported as such and counts as retryable.
         let bad = DipleClient(baseURL: try XCTUnwrap(normalizeServerURL(ProcessInfo.processInfo.environment["DIPLE_LIVE_URL"]!)), token: "wrong")

@@ -3,7 +3,8 @@ import DipleCore
 import Foundation
 import Network
 
-/// App-wide state: settings, server clients, the snip queue, and the glue between player and servers.
+/// App-wide state: settings, server clients, the cached library, the snip queue, and the glue
+/// between the player and the servers.
 @MainActor
 final class AppModel: ObservableObject {
     @Published var settings: AppSettings {
@@ -13,6 +14,9 @@ final class AppModel: ObservableObject {
                 UserDefaults.standard.set(data, forKey: Self.settingsKey)
             }
             player.settings = settings
+            if settings.cacheCapGB != oldValue.cacheCapGB {
+                enforceCap()
+            }
         }
     }
     @Published var absToken: String {
@@ -23,6 +27,11 @@ final class AppModel: ObservableObject {
     }
     /// Snips made on this phone that the server does not have yet.
     @Published private(set) var pending: [PendingSnip] = []
+    /// The last library listing that loaded, from the network or from disk.
+    @Published private(set) var library: LibrarySnapshot?
+    /// True when the last attempt to reach Audiobookshelf failed and the cached copy is showing.
+    @Published private(set) var offline = false
+    @Published private(set) var loadingLibrary = false
     /// One-line status shown briefly over the mini player.
     @Published var banner: String?
     @Published var showPlayer = false
@@ -31,12 +40,17 @@ final class AppModel: ObservableObject {
     let downloads = Downloads()
 
     private let queue: SnipQueue
+    private let store: LibraryStore
     private var positions: [String: LocalPosition]
+    /// Item id to when this phone last played it; drives the "recently played" sorts.
+    @Published private(set) var lastPlayed: [String: Date]
     private let monitor = NWPathMonitor()
     private var bannerTask: Task<Void, Never>?
+    private var autoDownloading = false
 
     private static let settingsKey = "settings"
     private static let positionsKey = "positions"
+    private static let lastPlayedKey = "lastPlayed"
 
     init() {
         let defaults = UserDefaults.standard
@@ -46,9 +60,13 @@ final class AppModel: ObservableObject {
         dipleToken = Keychain.get("diple-token")
         positions =
             defaults.data(forKey: Self.positionsKey).flatMap { try? JSONDecoder().decode([String: LocalPosition].self, from: $0) } ?? [:]
+        lastPlayed =
+            defaults.data(forKey: Self.lastPlayedKey).flatMap { try? JSONDecoder().decode([String: Date].self, from: $0) } ?? [:]
 
         let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
         queue = SnipQueue(file: support.appendingPathComponent("snip-queue.json"))
+        store = LibraryStore(directory: support.appendingPathComponent("Library", isDirectory: true))
+        library = store.loadSnapshot()
 
         player.settings = settings
         player.onSnip = { [weak self] info, position in
@@ -58,14 +76,17 @@ final class AppModel: ObservableObject {
             self?.progressed(info, position: position)
         }
 
-        // Coming back into coverage is the moment to send whatever queued up.
+        // Coming back into coverage is the moment to send whatever queued up and refresh the library.
         monitor.pathUpdateHandler = { [weak self] path in
             guard path.status == .satisfied else { return }
-            Task { @MainActor in await self?.flush() }
+            Task { @MainActor in await self?.becameReachable() }
         }
         monitor.start(queue: DispatchQueue(label: "diple.network"))
 
-        Task { await self.flush() }
+        Task {
+            await self.flush()
+            self.enforceCap()
+        }
     }
 
     // MARK: Servers
@@ -84,6 +105,81 @@ final class AppModel: ObservableObject {
 
     /// Changes whenever the Audiobookshelf connection details do, so views know to reload.
     var connectionID: String { "\(settings.absAddress)|\(absToken.count)|\(absToken.hashValue)" }
+
+    private func becameReachable() async {
+        await flush()
+        if offline {
+            await refreshLibrary()
+        }
+    }
+
+    /// Called when the app comes to the foreground.
+    func becameActive() async {
+        await flush()
+        await refreshLibrary()
+    }
+
+    // MARK: Library cache
+
+    /// Fetch every library's listing and save it. On failure the saved copy stays on screen.
+    func refreshLibrary() async {
+        guard let abs, !loadingLibrary else { return }
+        loadingLibrary = true
+        defer { loadingLibrary = false }
+        do {
+            let libraries = try await abs.libraries()
+            var items: [String: [ABSItemSummary]] = [:]
+            for lib in libraries {
+                items[lib.id] = try await abs.items(libraryID: lib.id)
+            }
+            let snapshot = LibrarySnapshot(libraries: libraries, items: items)
+            store.save(snapshot)
+            library = snapshot
+            offline = false
+            Task { await runAutoDownloads() }
+        } catch {
+            offline = true
+        }
+    }
+
+    /// Details for one item: fresh when the server answers, otherwise the saved copy, otherwise
+    /// whatever can be rebuilt from downloads on this phone.
+    func detail(itemID: String) async -> ABSItemDetail? {
+        if let abs, let fresh = try? await abs.item(id: itemID) {
+            store.save(fresh)
+            return fresh
+        }
+        if let saved = store.loadDetail(itemID: itemID) {
+            return saved
+        }
+        return detailFromDownloads(itemID: itemID)
+    }
+
+    private func detailFromDownloads(itemID: String) -> ABSItemDetail? {
+        let local = downloads.manifests(forItem: itemID)
+        guard let first = local.first else { return nil }
+        if first.episodeID == nil {
+            return ABSItemDetail(
+                id: itemID, mediaType: "book", title: first.title, author: first.author, duration: first.duration,
+                tracks: first.tracks, episodes: [])
+        }
+        let episodes = local.compactMap { m -> ABSEpisode? in
+            guard let id = m.episodeID else { return nil }
+            return ABSEpisode(id: id, title: m.title, publishedAt: m.publishedAt, duration: m.duration, track: m.tracks.first)
+        }
+        return ABSItemDetail(
+            id: itemID, mediaType: "podcast", title: first.author, author: "", duration: 0, tracks: [], episodes: episodes)
+    }
+
+    /// Episodes this phone has started, for the "unplayed first" sort.
+    func playedEpisodes(of itemID: String) -> Set<String> {
+        let prefix = itemID + "_"
+        return Set(positions.keys.filter { $0.hasPrefix(prefix) }.map { String($0.dropFirst(prefix.count)) })
+    }
+
+    func position(for key: String) -> Double? {
+        positions[key]?.position
+    }
 
     // MARK: Playback
 
@@ -120,18 +216,6 @@ final class AppModel: ObservableObject {
         await start(info, tracks: playable)
     }
 
-    /// Play something from the downloads list. Works with no connection at all.
-    func play(downloaded manifest: DownloadManifest) async {
-        guard let local = downloads.localTracks(key: manifest.id) else {
-            show("The downloaded files are missing. Remove it and download again.")
-            return
-        }
-        let info = NowPlaying(
-            itemID: manifest.itemID, episodeID: manifest.episodeID, title: manifest.title, author: manifest.author,
-            duration: manifest.duration, coverURL: abs?.coverURL(itemID: manifest.itemID))
-        await start(info, tracks: local)
-    }
-
     private func start(_ info: NowPlaying, tracks: [PlayableTrack]) async {
         if player.nowPlaying == info {
             player.play()
@@ -139,7 +223,10 @@ final class AppModel: ObservableObject {
             return
         }
         // Whichever of this phone and the server heard it last decides where to resume.
-        let server = try? await abs?.progress(itemID: info.itemID, episodeID: info.episodeID)
+        var server: ABSProgress?
+        if !offline {
+            server = try? await abs?.progress(itemID: info.itemID, episodeID: info.episodeID)
+        }
         let startAt = resumePosition(local: positions[info.key], server: server)
         player.load(info, tracks: tracks, startAt: startAt, autoplay: true)
         showPlayer = true
@@ -147,8 +234,13 @@ final class AppModel: ObservableObject {
 
     private func progressed(_ info: NowPlaying, position: Double) {
         positions[info.key] = LocalPosition(position: position)
+        lastPlayed[info.itemID] = Date()
+        let defaults = UserDefaults.standard
         if let data = try? JSONEncoder().encode(positions) {
-            UserDefaults.standard.set(data, forKey: Self.positionsKey)
+            defaults.set(data, forKey: Self.positionsKey)
+        }
+        if let data = try? JSONEncoder().encode(lastPlayed) {
+            defaults.set(data, forKey: Self.lastPlayedKey)
         }
         if let abs {
             Task {
@@ -195,24 +287,103 @@ final class AppModel: ObservableObject {
 
     // MARK: Downloads
 
-    func download(item: ABSItemDetail, episode: ABSEpisode?) async {
-        guard let abs else { return }
+    private func manifest(item: ABSItemDetail, episode: ABSEpisode?, auto: Bool) -> DownloadManifest? {
         let tracks: [ABSTrack] = episode.map { $0.track.map { [$0] } ?? [] } ?? item.tracks
-        guard !tracks.isEmpty else {
-            show("Nothing to download.")
-            return
-        }
-        let manifest = DownloadManifest(
+        guard !tracks.isEmpty else { return nil }
+        return DownloadManifest(
             itemID: item.id, episodeID: episode?.id,
             title: episode?.title ?? item.title,
             author: episode == nil ? item.author : item.title,
             duration: episode?.duration ?? (item.duration > 0 ? item.duration : TrackMath.totalDuration(tracks)),
-            tracks: tracks)
+            tracks: tracks, auto: auto, publishedAt: episode?.publishedAt)
+    }
+
+    func download(item: ABSItemDetail, episode: ABSEpisode?) async {
+        guard let abs else {
+            show("Connect to Audiobookshelf to download.")
+            return
+        }
+        guard let manifest = manifest(item: item, episode: episode, auto: false) else {
+            show("Nothing to download.")
+            return
+        }
         do {
             try await downloads.download(manifest, from: abs)
+            enforceCap()
         } catch {
             show("Download failed: \(error.localizedDescription)")
         }
+    }
+
+    func isAutoDownloading(_ itemID: String) -> Bool {
+        settings.autoDownloadShows.contains(itemID)
+    }
+
+    func setAutoDownload(_ itemID: String, _ on: Bool) {
+        var shows = settings.autoDownloadShows.filter { $0 != itemID }
+        if on { shows.append(itemID) }
+        settings.autoDownloadShows = shows
+        if on {
+            Task { await runAutoDownloads() }
+        }
+    }
+
+    /// Keys that must never be removed to make room.
+    private var protectedKeys: Set<String> {
+        var keys = Set(downloads.manifests.values.filter(\.pinned).map(\.id))
+        if let playing = player.nowPlaying { keys.insert(playing.key) }
+        for snip in pending {
+            keys.insert(mediaKey(itemID: snip.request.source.absItemID, episodeID: snip.request.source.absEpisodeID))
+        }
+        return keys
+    }
+
+    /// For each show set to auto-download: fetch its newest episodes and tidy away older ones
+    /// that were fetched automatically. Runs while the app is open and the server is in reach.
+    func runAutoDownloads() async {
+        guard let abs, !autoDownloading, !settings.autoDownloadShows.isEmpty else { return }
+        autoDownloading = true
+        defer { autoDownloading = false }
+
+        for itemID in settings.autoDownloadShows {
+            guard let item = try? await abs.item(id: itemID) else { continue }
+            store.save(item)
+            let playable = item.episodes.filter { $0.track != nil }
+            let local = downloads.manifests(forItem: itemID)
+            let plan = Eviction.autoDownloadPlan(
+                episodes: playable.map(\.id), keep: settings.autoKeepCount,
+                downloaded: Set(local.compactMap(\.episodeID)),
+                autoDownloaded: Set(local.filter(\.auto).compactMap(\.episodeID)),
+                protected: Set(protectedKeys.compactMap { key in
+                    key.hasPrefix(itemID + "_") ? String(key.dropFirst(itemID.count + 1)) : nil
+                }))
+            for episodeID in plan.drop {
+                downloads.remove(mediaKey(itemID: itemID, episodeID: episodeID))
+            }
+            for episodeID in plan.fetch {
+                guard let episode = playable.first(where: { $0.id == episodeID }),
+                    let manifest = manifest(item: item, episode: episode, auto: true)
+                else { continue }
+                try? await downloads.download(manifest, from: abs)
+            }
+        }
+        enforceCap()
+    }
+
+    /// Delete downloads until the cache fits under the cap the user chose.
+    func enforceCap() {
+        let protected = protectedKeys
+        let entries = downloads.manifests.values.map { m in
+            CacheEntry(
+                key: m.id, bytes: m.bytes,
+                finished: (positions[m.id]?.position ?? 0) >= max(m.duration - 30, 1),
+                lastPlayed: positions[m.id]?.savedAt, downloadedAt: m.downloadedAt,
+                protected: protected.contains(m.id))
+        }
+        let doomed = Eviction.plan(entries, capBytes: settings.cacheCapBytes)
+        guard !doomed.isEmpty else { return }
+        doomed.forEach { downloads.remove($0) }
+        show("Removed \(doomed.count) download\(doomed.count == 1 ? "" : "s") to stay under the storage limit.")
     }
 
     // MARK: Banner

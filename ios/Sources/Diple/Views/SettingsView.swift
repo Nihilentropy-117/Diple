@@ -10,6 +10,9 @@ struct SettingsView: View {
 
     private let captures: [Double] = [20, 30, 45, 60, 90, 120]
     private let skips: [Double] = [10, 15, 30, 45, 60]
+    private let caps: [Double] = [1, 2, 5, 10, 20, 50]
+
+    @EnvironmentObject private var downloads: Downloads
 
     var body: some View {
         Form {
@@ -72,6 +75,21 @@ struct SettingsView: View {
                 Text(
                     "Cars send each ▶▶ press separately, so a double press works there. Most headsets turn a double click into a single ▶▶, so pick single press for those. A longer window is easier to hit but delays ordinary skips."
                 )
+            }
+
+            Section {
+                Picker("Storage limit", selection: $model.settings.cacheCapGB) {
+                    Text("No limit").tag(Double?.none)
+                    ForEach(caps, id: \.self) { Text("\(Int($0)) GB").tag(Double?.some($0)) }
+                }
+                Stepper(value: $model.settings.autoKeepCount, in: 1...20) {
+                    Text("Auto-download keeps \(model.settings.autoKeepCount) per show")
+                }
+                LabeledContent("In use", value: ByteCountFormatter.string(fromByteCount: downloads.totalBytes, countStyle: .file))
+            } header: {
+                Text("Downloads")
+            } footer: {
+                Text("Over the limit, finished items are removed first, then the least recently played. Pinned items, whatever is playing, and anything with a snip waiting to upload are never removed.")
             }
 
             Section("Playback") {

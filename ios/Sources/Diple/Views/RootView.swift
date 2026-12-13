@@ -7,9 +7,13 @@ struct RootView: View {
 
     var body: some View {
         TabView {
-            NavigationStack { LibraryView() }
+            NavigationStack { MediaListView(podcasts: false) }
                 .withMiniPlayer()
-                .tabItem { Label("Library", systemImage: "books.vertical") }
+                .tabItem { Label("Audiobooks", systemImage: "book") }
+
+            NavigationStack { MediaListView(podcasts: true) }
+                .withMiniPlayer()
+                .tabItem { Label("Podcasts", systemImage: "mic") }
 
             NavigationStack { SnipsView() }
                 .withMiniPlayer()
@@ -24,7 +28,7 @@ struct RootView: View {
         }
         .onChange(of: scenePhase) { _, phase in
             if phase == .active {
-                Task { await model.flush() }
+                Task { await model.becameActive() }
             }
         }
     }

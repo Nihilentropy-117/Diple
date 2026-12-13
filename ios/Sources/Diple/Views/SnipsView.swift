@@ -1,16 +1,31 @@
 import DipleCore
 import SwiftUI
 
-/// Snips still on the phone, and the most recent ones the server has finished.
+/// Snips waiting on the phone, snips to review, and snips already kept.
 struct SnipsView: View {
     @EnvironmentObject private var model: AppModel
 
-    @State private var recent: [SnipSummary] = []
+    @State private var showSaved = false
+    @State private var toReview: [SnipSummary] = []
+    @State private var saved: [SnipSummary] = []
     @State private var errorText: String?
+    @State private var loaded = false
+
+    private var shown: [SnipSummary] { showSaved ? saved : toReview }
 
     var body: some View {
         List {
-            if !model.pending.isEmpty {
+            Section {
+                Picker("Show", selection: $showSaved) {
+                    Text("To review\(toReview.isEmpty ? "" : " (\(toReview.count))")").tag(false)
+                    Text("Saved").tag(true)
+                }
+                .pickerStyle(.segmented)
+                .listRowBackground(Color.clear)
+                .listRowInsets(EdgeInsets())
+            }
+
+            if !model.pending.isEmpty && !showSaved {
                 Section {
                     ForEach(model.pending) { snip in
                         VStack(alignment: .leading, spacing: 3) {
@@ -35,24 +50,37 @@ struct SnipsView: View {
                 } header: {
                     Text("Waiting to upload")
                 } footer: {
-                    Text("These are saved on this phone and upload on their own once the server is reachable.")
+                    Text("Saved on this phone. They upload on their own once the server is reachable.")
                 }
             }
 
-            Section("Recent") {
+            Section {
                 if model.diple == nil {
                     Text("Add your Diple server in Settings.").foregroundStyle(.secondary)
                 } else if let errorText {
                     Text(errorText).foregroundStyle(.secondary)
-                } else if recent.isEmpty {
-                    Text("No snips yet. Double press ▶▶ while something is playing.").foregroundStyle(.secondary)
+                } else if shown.isEmpty && loaded {
+                    Text(showSaved ? "Nothing saved yet. Approve a snip to keep it here." : "Nothing to review.")
+                        .foregroundStyle(.secondary)
                 } else {
-                    ForEach(recent) { SnipRow(snip: $0, showSource: true) }
+                    ForEach(shown) { snip in
+                        NavigationLink {
+                            ReviewView(snipID: snip.id)
+                        } label: {
+                            SnipRow(snip: snip, showSource: true)
+                        }
+                        .swipeActions {
+                            Button("Discard", role: .destructive) {
+                                Task { await discard(snip) }
+                            }
+                        }
+                    }
                 }
             }
         }
         .navigationTitle("Snips")
         .task { await load() }
+        .onAppear { Task { await load() } }
         .refreshable {
             await model.flush()
             await load()
@@ -62,10 +90,24 @@ struct SnipsView: View {
     private func load() async {
         guard let diple = model.diple else { return }
         do {
-            recent = try await diple.recent()
+            async let open = diple.recent(limit: 200, reviewed: false)
+            async let kept = diple.recent(limit: 200, reviewed: true)
+            (toReview, saved) = try await (open, kept)
             errorText = nil
         } catch {
             errorText = error.localizedDescription
+        }
+        loaded = true
+    }
+
+    private func discard(_ snip: SnipSummary) async {
+        guard let diple = model.diple else { return }
+        do {
+            try await diple.delete(id: snip.id)
+            toReview.removeAll { $0.id == snip.id }
+            saved.removeAll { $0.id == snip.id }
+        } catch {
+            model.show("Couldn't discard: \(error.localizedDescription)")
         }
     }
 }
@@ -78,13 +120,13 @@ struct SnipRow: View {
         VStack(alignment: .leading, spacing: 4) {
             if snip.isReady {
                 if let text = snip.text, !text.isEmpty {
-                    Text(text)
+                    Text(text).lineLimit(4)
                 } else {
                     Text("No speech found; the audio clip was still saved.").foregroundStyle(.secondary)
                 }
             } else if snip.isFailed {
                 Label(snip.error ?? "Processing failed", systemImage: "exclamationmark.triangle")
-                    .foregroundStyle(.orange)
+                    .foregroundStyle(.orange).lineLimit(3)
             } else {
                 Label("Processing…", systemImage: "hourglass").foregroundStyle(.secondary)
             }
@@ -97,6 +139,7 @@ struct SnipRow: View {
         var parts: [String] = []
         if showSource, !snip.sourceLabel.isEmpty { parts.append(snip.sourceLabel) }
         parts.append(formatTime(snip.startS ?? snip.positionS))
+        if snip.textEdited == true { parts.append("Edited") }
         if let note = snip.note, !note.isEmpty { parts.append(note) }
         return parts.joined(separator: " · ")
     }
