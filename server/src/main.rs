@@ -78,6 +78,11 @@ async fn main() -> Result<()> {
         "listening on {listen}; libraries: {:?}",
         app.cfg.library_roots
     );
+    tracing::info!(
+        "speech-to-text: snips {}, whole files {}",
+        describe_stt(&app.cfg, &app.cfg.stt_snip),
+        describe_stt(&app.cfg, &app.cfg.stt_file)
+    );
     axum::serve(listener, api::router(app))
         .with_graceful_shutdown(shutdown())
         .await?;
@@ -98,4 +103,12 @@ async fn shutdown() {
     #[cfg(not(unix))]
     let term = std::future::pending::<()>();
     tokio::select! { _ = ctrl_c => {}, _ = term => {} }
+}
+
+fn describe_stt(cfg: &config::Config, p: &config::SttProfile) -> String {
+    let model = p.model.as_deref().unwrap_or("worker default");
+    match p.backend {
+        config::SttBackend::Local => format!("local {} ({model})", cfg.stt_url),
+        config::SttBackend::Hosted => format!("hosted {} ({model})", cfg.stt_api_base),
+    }
 }

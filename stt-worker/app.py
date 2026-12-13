@@ -27,25 +27,25 @@ CPU_THREADS = int(os.getenv("STT_CPU_THREADS", "0"))  # 0 lets the library decid
 
 app = FastAPI(title="Diple STT worker", version="0.1.0")
 
-_model = None
+_models: dict = {}  # name -> loaded model; a request may name one other than the default
 _load_lock = threading.Lock()
 _run_lock = threading.Lock()  # one job at a time keeps a 2 GB card from running out of memory
 
 
-def get_model():
-    global _model
-    if _model is None:
+def get_model(name: str | None = None):
+    name = name or MODEL_NAME
+    if name not in _models:
         with _load_lock:
-            if _model is None:
+            if name not in _models:
                 from faster_whisper import WhisperModel
 
-                log.info("loading model %s (device=%s, compute=%s)", MODEL_NAME, DEVICE, COMPUTE_TYPE)
-                _model = WhisperModel(MODEL_NAME, device=DEVICE, compute_type=COMPUTE_TYPE, cpu_threads=CPU_THREADS)
-    return _model
+                log.info("loading model %s (device=%s, compute=%s)", name, DEVICE, COMPUTE_TYPE)
+                _models[name] = WhisperModel(name, device=DEVICE, compute_type=COMPUTE_TYPE, cpu_threads=CPU_THREADS)
+    return _models[name]
 
 
-def transcribe_file(path: str, language: str | None, prompt: str | None) -> dict:
-    model = get_model()
+def transcribe_file(path: str, language: str | None, prompt: str | None, model_name: str | None = None) -> dict:
+    model = get_model(model_name)
     with _run_lock:
         segments, info = model.transcribe(
             path,
@@ -86,7 +86,7 @@ def _save(upload: UploadFile) -> str:
 
 @app.get("/healthz")
 def healthz():
-    return {"ok": True, "model": MODEL_NAME, "loaded": _model is not None}
+    return {"ok": True, "model": MODEL_NAME, "loaded": sorted(_models)}
 
 
 @app.post("/transcribe")
@@ -94,11 +94,15 @@ def transcribe(
     file: UploadFile = File(...),
     language: str | None = Form(None),
     prompt: str | None = Form(None),
+    model: str | None = Form(None),
 ):
-    """Audio in, words with start/end times (seconds from the start of the upload) out."""
+    """Audio in, words with start/end times (seconds from the start of the upload) out.
+
+    `model` picks a Whisper model other than STT_MODEL for this request; it stays loaded afterwards.
+    """
     path = _save(file)
     try:
-        return transcribe_file(path, language, prompt)
+        return transcribe_file(path, language, prompt, model)
     except Exception as e:  # surface decode/model errors to the caller instead of a bare 500
         log.exception("transcribe failed")
         raise HTTPException(status_code=422, detail=f"transcription failed: {e}") from e

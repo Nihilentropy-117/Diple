@@ -50,7 +50,7 @@ def test_wrong_text_has_zero_coverage():
 
 
 def test_endpoints_with_a_stub_model(monkeypatch):
-    def fake(path, language, prompt):
+    def fake(path, language, prompt, model_name=None):
         return {
             "language": language or "en",
             "duration": 2.0,

@@ -3,3 +3,6 @@
 /server/target/
 __pycache__/
 .pytest_cache/
+
+# Host-specific compose sidecar (auto-loaded by docker compose).
+compose.override.yml

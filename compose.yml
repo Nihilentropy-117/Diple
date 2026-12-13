@@ -16,6 +16,13 @@ services:
       # Audiobookshelf's container paths on the left, this container's on the right.
       DIPLE_PATH_MAP: ${ABS_BOOKS_PATH:-/audiobooks}=/library/books,${ABS_PODCASTS_PATH:-/podcasts}=/library/podcasts
       DIPLE_STT_URL: ${STT_URL:-http://stt:8000}
+      # Snips and whole-file jobs each pick local (the stt service) or hosted (STT_API_BASE).
+      DIPLE_STT_SNIP_BACKEND: ${STT_SNIP_BACKEND:-local}
+      DIPLE_STT_SNIP_MODEL: ${STT_SNIP_MODEL:-}
+      DIPLE_STT_FILE_BACKEND: ${STT_FILE_BACKEND:-local}
+      DIPLE_STT_FILE_MODEL: ${STT_FILE_MODEL:-}
+      DIPLE_STT_API_BASE: ${STT_API_BASE:-https://openrouter.ai/api/v1}
+      DIPLE_STT_API_KEY: ${STT_API_KEY:-}
       DIPLE_CAPTURE_S: ${CAPTURE_S:-45}
     volumes:
       - ./data/diple:/data

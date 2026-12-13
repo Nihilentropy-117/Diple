@@ -18,6 +18,46 @@ pub enum SeekMode {
     Never,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SttBackend {
+    /// The bundled Whisper worker at `DIPLE_STT_URL`.
+    Local,
+    /// Any OpenAI-compatible `/audio/transcriptions` endpoint at `DIPLE_STT_API_BASE`.
+    Hosted,
+}
+
+/// Where one kind of transcription job goes. Snips and whole-file jobs each have their own, so
+/// snips can use a fast paid model while long jobs grind through a local one.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SttProfile {
+    pub backend: SttBackend,
+    /// Hosted: the provider's model id (required). Local: a Whisper model name, or `None` for the
+    /// worker's own default.
+    pub model: Option<String>,
+}
+
+impl SttProfile {
+    /// `purpose` is `SNIP` or `FILE`: reads `DIPLE_STT_<purpose>_BACKEND` and `..._MODEL`.
+    fn from_env(purpose: &str, hosted_ready: bool) -> Result<Self> {
+        let key = format!("DIPLE_STT_{purpose}_BACKEND");
+        let backend = match var(&key).as_deref() {
+            None | Some("local") => SttBackend::Local,
+            Some("hosted") => SttBackend::Hosted,
+            Some(o) => bail!("{key}={o}: expected local or hosted"),
+        };
+        let model = var(&format!("DIPLE_STT_{purpose}_MODEL"));
+        if backend == SttBackend::Hosted {
+            if model.is_none() {
+                bail!("{key}=hosted needs DIPLE_STT_{purpose}_MODEL");
+            }
+            if !hosted_ready {
+                bail!("{key}=hosted needs DIPLE_STT_API_KEY");
+            }
+        }
+        Ok(SttProfile { backend, model })
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct Config {
     pub listen: String,
@@ -32,6 +72,12 @@ pub struct Config {
     pub path_map: Vec<(String, String)>,
 
     pub stt_url: String,
+    pub stt_api_base: String,
+    pub stt_api_key: Option<String>,
+    /// Transcription of the short window around a snip.
+    pub stt_snip: SttProfile,
+    /// Transcription of whole files. Nothing uses it yet; it is parsed so the setting is checked now.
+    pub stt_file: SttProfile,
     pub stt_timeout_s: u64,
     pub stt_language: Option<String>,
 
@@ -105,6 +151,10 @@ impl Config {
             path_map.sort_by_key(|(a, _)| std::cmp::Reverse(a.len()));
         }
 
+        let stt_api_key = var("DIPLE_STT_API_KEY");
+        let stt_snip = SttProfile::from_env("SNIP", stt_api_key.is_some())?;
+        let stt_file = SttProfile::from_env("FILE", stt_api_key.is_some())?;
+
         Ok(Config {
             listen: var("DIPLE_LISTEN").unwrap_or_else(|| "0.0.0.0:8787".into()),
             data_dir: PathBuf::from(var("DIPLE_DATA_DIR").unwrap_or_else(|| "/data".into())),
@@ -118,6 +168,13 @@ impl Config {
                 .unwrap_or_else(|| "http://stt:8000".into())
                 .trim_end_matches('/')
                 .to_string(),
+            stt_api_base: var("DIPLE_STT_API_BASE")
+                .unwrap_or_else(|| "https://openrouter.ai/api/v1".into())
+                .trim_end_matches('/')
+                .to_string(),
+            stt_api_key,
+            stt_snip,
+            stt_file,
             stt_timeout_s: num("DIPLE_STT_TIMEOUT_S", 900)?,
             stt_language: var("DIPLE_STT_LANGUAGE"),
             capture_s: num("DIPLE_CAPTURE_S", 45.0)?,

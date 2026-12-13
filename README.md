@@ -82,6 +82,26 @@ CPU cores took 7 to 11 seconds per snip at the default 45-second reach. `small.e
 - Another machine: run only the `stt` service there with its port published, and set `STT_URL` here.
 - If the worker is down, snips fail and are retried every 5 minutes, up to 10 attempts. `POST /v1/snips/{id}/retry` resets that.
 
+#### Local or hosted, per job
+
+Snips and whole-file transcription are configured separately, so snips can go to a fast paid model
+while long jobs run on the local worker. Whole-file transcription is not built yet; its settings are
+read and checked at startup so they are ready for it.
+
+```sh
+STT_SNIP_BACKEND=hosted                       # local (default) or hosted
+STT_SNIP_MODEL=microsoft/mai-transcribe-2.5   # hosted: required. local: a Whisper name, or empty
+STT_FILE_BACKEND=local
+STT_FILE_MODEL=
+STT_API_BASE=https://openrouter.ai/api/v1     # any OpenAI-compatible API; this is the default
+STT_API_KEY=...
+```
+
+A hosted model must return word timestamps (`response_format=verbose_json` with
+`timestamp_granularities[]=word`); a snip fails with a clear error if it does not. Hosted snips send
+the audio window around the press, about 90 seconds at the defaults, to that provider. A local model
+named per job is loaded beside `STT_MODEL` and stays in memory.
+
 MP3 has no seek index, so the server decodes MP3s from the start to cut exactly. Long MP3s take
 longer per snip. `DIPLE_ACCURATE_SEEK=never` trades accuracy for speed.
 
@@ -96,6 +116,10 @@ All optional unless marked. Set them on the `diple` service.
 | `DIPLE_ABS_URL`, `DIPLE_ABS_TOKEN` | none | Audiobookshelf address and API key |
 | `DIPLE_PATH_MAP` | none | `abs_prefix=local_prefix` pairs, comma-separated |
 | `DIPLE_STT_URL` | `http://stt:8000` | STT worker |
+| `DIPLE_STT_SNIP_BACKEND`, `DIPLE_STT_FILE_BACKEND` | `local` | `local` or `hosted`, for snips and for whole files |
+| `DIPLE_STT_SNIP_MODEL`, `DIPLE_STT_FILE_MODEL` | none | Model for that job; required when hosted |
+| `DIPLE_STT_API_BASE` | `https://openrouter.ai/api/v1` | OpenAI-compatible API for hosted jobs |
+| `DIPLE_STT_API_KEY` | none | Its key; required when any job is hosted |
 | `DIPLE_STT_LANGUAGE` | auto | Force a language code |
 | `DIPLE_CAPTURE_S` | 45 | Seconds before the press a snip aims to cover |
 | `DIPLE_LOOKBACK_EXTRA_S` / `DIPLE_LOOKAHEAD_S` | 30 / 15 | Extra context transcribed before and after |

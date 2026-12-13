@@ -197,7 +197,7 @@ async fn run(app: &Arc<App>, snip: &mut Snip) -> Result<()> {
     tokio::fs::create_dir_all(cfg.tmp_dir()).await?;
     let wav = cfg.tmp_dir().join(format!("{}.wav", snip.id));
     audio::extract_wav(&path, win_start, win_end - win_start, &wav, exact).await?;
-    let result = stt::transcribe(cfg, &app.http, &wav).await;
+    let result = stt::transcribe(cfg, &app.http, &cfg.stt_snip, &wav).await;
     let _ = tokio::fs::remove_file(&wav).await;
     let result = result?;
 
