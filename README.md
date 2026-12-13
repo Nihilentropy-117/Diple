@@ -13,7 +13,7 @@ This repo holds build phases 0 to 2: the contracts, the server core, and the iOS
 | STT worker (Python) | 6 tests pass; used for the end-to-end runs above. |
 | Contracts | OpenAPI validates; live API responses and real sidecar files validate against the schemas. |
 | iOS core logic (`DipleCore`) | 19 tests pass on Linux, plus 2 live tests against Audiobookshelf and the snip service. |
-| iOS app (`Diple` target: SwiftUI, AVPlayer, lock-screen controls) | **Never compiled.** No Apple SDK was available where this was written. It passes a syntax check only. Expect compiler errors to fix on the first `xtool dev`. |
+| iOS app (`Diple` target: SwiftUI, AVPlayer, lock-screen controls) | Compiles on Xcode 26.6 in CI. **Never run on a device.** |
 | Docker images and compose files | **Never built.** No Docker daemon was available. The same code ran directly on the host. |
 | GPU transcription | **Not run.** CPU only. |
 | Steering-wheel buttons, CarPlay, Bluetooth | **Not run.** Needs the phone and the truck. See the checklist below. |
@@ -130,6 +130,16 @@ Run the logic tests anywhere Swift is installed:
 ```sh
 DIPLE_CORE_ONLY=1 swift test
 ```
+
+### CI builds
+
+`.github/workflows/ios.yml` does nothing on an ordinary push. Put a flag in the commit message:
+
+- `[build]`: logic tests on Linux, then a compile check on a macOS runner.
+- `[testflight]`: the same, then a signed archive uploaded to TestFlight.
+
+Both can also be started by hand from the Actions tab. TestFlight uploads need three repository
+secrets: `ASC_KEY_ID`, `ASC_ISSUER_ID` and `ASC_KEY_P8` (the full text of the `.p8` key file).
 
 ### Truck checklist
 
