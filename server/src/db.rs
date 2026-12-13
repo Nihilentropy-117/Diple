@@ -47,7 +47,10 @@ impl Db {
              );",
         )?;
         // Added after the first release; older databases gain the column here.
-        let _ = conn.execute("ALTER TABLE snips ADD COLUMN reviewed INTEGER NOT NULL DEFAULT 0", []);
+        let _ = conn.execute(
+            "ALTER TABLE snips ADD COLUMN reviewed INTEGER NOT NULL DEFAULT 0",
+            [],
+        );
         Ok(Db(Mutex::new(conn)))
     }
 
@@ -121,7 +124,11 @@ impl Db {
             sql.push_str(&format!(" AND status = ?{}", args.len()));
         }
         if let Some(r) = f.reviewed {
-            sql.push_str(if r { " AND reviewed = 1" } else { " AND reviewed = 0" });
+            sql.push_str(if r {
+                " AND reviewed = 1"
+            } else {
+                " AND reviewed = 0"
+            });
         }
         let limit = if f.limit == 0 { 100 } else { f.limit.min(1000) };
         sql.push_str(&format!(

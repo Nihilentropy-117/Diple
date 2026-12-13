@@ -137,7 +137,11 @@ pub struct Snip {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub clip: Option<Clip>,
     /// Set once the listener has looked the snip over and kept it.
-    #[serde(default, skip_serializing_if = "Option::is_none", with = "time::serde::rfc3339::option")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "time::serde::rfc3339::option"
+    )]
     pub reviewed_at: Option<OffsetDateTime>,
     /// True when `text` was typed by the listener rather than taken from the transcript.
     #[serde(default, skip_serializing_if = "is_false")]

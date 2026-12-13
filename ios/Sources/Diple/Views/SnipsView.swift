@@ -79,7 +79,6 @@ struct SnipsView: View {
             }
         }
         .navigationTitle("Snips")
-        .task { await load() }
         .onAppear { Task { await load() } }
         .refreshable {
             await model.flush()

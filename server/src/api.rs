@@ -16,8 +16,8 @@ use tower_http::services::ServeFile;
 use uuid::Uuid;
 
 use crate::{
-    db::ListFilter,
     audio,
+    db::ListFilter,
     model::{CreateSnip, ExtendSnip, Snip, Span, Status, UpdateSnip},
     pipeline::{self, App},
     sidecar, snap,
@@ -254,7 +254,9 @@ async fn update(
         snip.text = Some(text);
     }
     match body.reviewed {
-        Some(true) if snip.reviewed_at.is_none() => snip.reviewed_at = Some(OffsetDateTime::now_utc()),
+        Some(true) if snip.reviewed_at.is_none() => {
+            snip.reviewed_at = Some(OffsetDateTime::now_utc())
+        }
         Some(false) => snip.reviewed_at = None,
         _ => {}
     }
@@ -299,25 +301,39 @@ async fn extend(
 ) -> ApiResult<(StatusCode, Json<Snip>)> {
     let mut snip = load(&app, id)?;
     let (Some(file), Some(window)) = (snip.file.clone(), snip.window.as_ref()) else {
-        return Err(ApiError::Conflict("the snip has no transcript window yet".into()));
+        return Err(ApiError::Conflict(
+            "the snip has no transcript window yet".into(),
+        ));
     };
     if matches!(snip.status, Status::Pending | Status::Processing) {
-        return Err(ApiError::Conflict("the snip is still being processed".into()));
+        return Err(ApiError::Conflict(
+            "the snip is still being processed".into(),
+        ));
     }
     let before = body.before_s.unwrap_or(0.0);
     let after = body.after_s.unwrap_or(0.0);
-    if !(0.0..=300.0).contains(&before) || !(0.0..=300.0).contains(&after) || before + after <= 0.0 {
-        return Err(ApiError::BadRequest("before_s and after_s must be 0 to 300, and not both zero".into()));
+    if !(0.0..=300.0).contains(&before) || !(0.0..=300.0).contains(&after) || before + after <= 0.0
+    {
+        return Err(ApiError::BadRequest(
+            "before_s and after_s must be 0 to 300, and not both zero".into(),
+        ));
     }
     let start = (window.start_s - before).max(0.0);
     let end = (window.end_s + after).min(file.duration_s);
     if start >= window.start_s - 0.5 && end <= window.end_s + 0.5 {
-        return Err(ApiError::Conflict("the window already reaches the edge of the file in that direction".into()));
+        return Err(ApiError::Conflict(
+            "the window already reaches the edge of the file in that direction".into(),
+        ));
     }
     if end - start > 1200.0 {
-        return Err(ApiError::BadRequest("a transcript window may be at most 20 minutes long".into()));
+        return Err(ApiError::BadRequest(
+            "a transcript window may be at most 20 minutes long".into(),
+        ));
     }
-    snip.pending_window = Some(Span { start_s: start, end_s: end });
+    snip.pending_window = Some(Span {
+        start_s: start,
+        end_s: end,
+    });
     snip.status = Status::Pending;
     snip.error = None;
     snip.attempts = 0;
@@ -327,7 +343,9 @@ async fn extend(
 }
 
 async fn clear_window_cache(app: &App, id: Uuid, keep: Option<&std::path::Path>) {
-    let Ok(mut dir) = tokio::fs::read_dir(app.cfg.cache_dir()).await else { return };
+    let Ok(mut dir) = tokio::fs::read_dir(app.cfg.cache_dir()).await else {
+        return;
+    };
     let prefix = format!("{id}-");
     while let Ok(Some(entry)) = dir.next_entry().await {
         let path = entry.path();
@@ -340,23 +358,44 @@ async fn clear_window_cache(app: &App, id: Uuid, keep: Option<&std::path::Path>)
 
 /// Audio of the whole transcript window, so the review screen can seek beyond the clip.
 /// Cut on first request and cached; the cache is disposable.
-async fn window_audio(State(app): State<Arc<App>>, Path(id): Path<Uuid>, req: Request) -> ApiResult<Response> {
+async fn window_audio(
+    State(app): State<Arc<App>>,
+    Path(id): Path<Uuid>,
+    req: Request,
+) -> ApiResult<Response> {
     let snip = load(&app, id)?;
-    let (Some(file), Some(window)) = (&snip.file, &snip.window) else { return Err(ApiError::NotFound) };
+    let (Some(file), Some(window)) = (&snip.file, &snip.window) else {
+        return Err(ApiError::NotFound);
+    };
     let dir = app.cfg.cache_dir();
-    tokio::fs::create_dir_all(&dir).await.map_err(|e| ApiError::Internal(e.into()))?;
-    let name = format!("{id}-{}-{}.m4a", (window.start_s * 1000.0) as u64, (window.end_s * 1000.0) as u64);
+    tokio::fs::create_dir_all(&dir)
+        .await
+        .map_err(|e| ApiError::Internal(e.into()))?;
+    let name = format!(
+        "{id}-{}-{}.m4a",
+        (window.start_s * 1000.0) as u64,
+        (window.end_s * 1000.0) as u64
+    );
     let path = dir.join(name);
     if !path.is_file() {
         let src = file.abs_path();
         let exact = audio::exact_seek(&src, app.cfg.seek_mode);
-        audio::cut_clip(&src, window.start_s, window.end_s - window.start_s, &path, exact, &app.cfg.clip_bitrate)
-            .await?;
+        audio::cut_clip(
+            &src,
+            window.start_s,
+            window.end_s - window.start_s,
+            &path,
+            exact,
+            &app.cfg.clip_bitrate,
+        )
+        .await?;
         clear_window_cache(&app, id, Some(&path)).await;
     }
     match ServeFile::new(path).oneshot(req).await {
         Ok(resp) => Ok(resp.into_response()),
-        Err(e) => Err(ApiError::Internal(anyhow::anyhow!("serve window audio: {e}"))),
+        Err(e) => Err(ApiError::Internal(anyhow::anyhow!(
+            "serve window audio: {e}"
+        ))),
     }
 }
 

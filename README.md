@@ -9,10 +9,10 @@ This repo holds build phases 0 to 2: the contracts, the server core, and the iOS
 
 | Part | State |
 | --- | --- |
-| Snip service (Rust) | 13 unit tests pass. Run end to end against Audiobookshelf 2.39.0 with real Whisper (`base.en`, CPU) on synthesized speech, m4b and mp3. |
+| Snip service (Rust) | 13 unit tests pass; review, extend and window audio run end to end. Run end to end against Audiobookshelf 2.39.0 with real Whisper (`base.en`, CPU) on synthesized speech, m4b and mp3. |
 | STT worker (Python) | 6 tests pass; used for the end-to-end runs above. |
 | Contracts | OpenAPI validates; live API responses and real sidecar files validate against the schemas. |
-| iOS core logic (`DipleCore`) | 19 tests pass on Linux, plus 2 live tests against Audiobookshelf and the snip service. |
+| iOS core logic (`DipleCore`) | 33 tests pass on Linux, plus 2 live tests against Audiobookshelf and the snip service. |
 | iOS app (`Diple` target: SwiftUI, AVPlayer, lock-screen controls) | Compiles on Xcode 26.6 in CI. **Never run on a device.** |
 | Docker images and compose files | **Never built.** No Docker daemon was available. The same code ran directly on the host. |
 | GPU transcription | **Not run.** CPU only. |
@@ -118,9 +118,11 @@ Diple token. Then tap Test connections.
 
 What it does:
 
-- Browses Audiobookshelf libraries; plays books and podcast episodes with background audio and lock-screen controls.
+- Audiobooks and Podcasts tabs over a saved copy of the library, so browsing works with no server in reach. Sort by title, author, series, recently added, recently played or length; filter to downloaded only.
+- Plays books and podcast episodes with background audio and lock-screen controls.
 - Always plays the server's original file, never a transcode, so positions mean the same thing on both sides.
-- Downloads items for offline play. Downloaded items appear under "On this phone" and play with no server in reach.
+- Downloads items for offline play. Per show, new episodes can download on their own. A storage limit removes finished items first, then the least recently played; pinned items stay.
+- Review screen for each snip: listen, tap sentences to trim or extend, set an edge from the playhead, transcribe 60 more seconds either way, edit the quote text, then approve or discard.
 - Snips on a double press of ▶▶ (configurable), from the lock screen or the in-app button, with a confirmation chime.
 - Queues snips on disk and uploads them when the server is reachable.
 - Resumes from whichever heard the item last, this phone or Audiobookshelf, and saves progress back.
@@ -156,7 +158,8 @@ Do these in order the first time the app makes sound. They answer the open CarPl
 - Downloads run while the app is open or playing. They are not background transfers yet.
 - Formats iOS cannot decode (Ogg, Opus, WMA) will not play, because nothing is transcoded.
 - Streaming an MP3 without downloading it can report positions a second or two off. Download MP3 items you plan to snip.
-- The Snips tab is read-only. Editing boundaries exists in the API (`PATCH /v1/snips/{id}`) but not in the app yet.
+- Auto-download runs while the app is open and the server is in reach. It is not a background task yet.
+- The review screen needs the server: its audio and transcript are not cached on the phone.
 - `NSAllowsArbitraryLoads` is on so plain-http home servers work.
 
 ## API
@@ -165,9 +168,11 @@ See `contracts/openapi.yaml`. The short version:
 
 ```
 POST   /v1/snips              {source: {abs_item_id, abs_episode_id} | {path}, position_s, id?, capture_s?}
-GET    /v1/snips              ?item=&episode=&status=&limit=&offset=
+GET    /v1/snips              ?item=&episode=&status=&reviewed=&limit=&offset=
 GET    /v1/snips/{id}         full snip, with transcript window
-PATCH  /v1/snips/{id}         {note?, start_s?, end_s?}   re-cuts the clip
+PATCH  /v1/snips/{id}         {note?, start_s?, end_s?, text?, reviewed?}
+POST   /v1/snips/{id}/extend  {before_s?, after_s?}       re-transcribes a wider window
+GET    /v1/snips/{id}/window  audio of the whole transcript window; accepts ?token=
 DELETE /v1/snips/{id}
 GET    /v1/snips/{id}/clip    audio; accepts ?token=
 POST   /v1/snips/{id}/retry

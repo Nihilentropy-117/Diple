@@ -182,7 +182,10 @@ async fn run(app: &Arc<App>, snip: &mut Snip) -> Result<()> {
     let capture = snip.capture_s;
     let (win_start, win_end) = match snip.pending_window {
         Some(w) => (w.start_s.max(0.0), w.end_s.min(duration_s)),
-        None => ((offset_s - capture - cfg.lookback_extra_s).max(0.0), (offset_s + cfg.lookahead_s).min(duration_s)),
+        None => (
+            (offset_s - capture - cfg.lookback_extra_s).max(0.0),
+            (offset_s + cfg.lookahead_s).min(duration_s),
+        ),
     };
     let regenerating = snip.pending_window.is_some() && snip.clip.is_some();
     if win_end - win_start < 0.2 {

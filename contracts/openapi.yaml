@@ -56,6 +56,7 @@ paths:
         - { name: item, in: query, schema: { type: string }, description: Audiobookshelf library item id }
         - { name: episode, in: query, schema: { type: string }, description: Audiobookshelf episode id }
         - { name: status, in: query, schema: { $ref: "#/components/schemas/Status" } }
+        - { name: reviewed, in: query, schema: { type: boolean }, description: Only reviewed (true) or only unreviewed (false) snips }
         - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 1000, default: 100 } }
         - { name: offset, in: query, schema: { type: integer, minimum: 0, default: 0 } }
       responses:
@@ -84,10 +85,13 @@ paths:
               schema: { $ref: "#/components/schemas/Snip" }
         "404": { $ref: "#/components/responses/Error" }
     patch:
-      summary: Edit the note or the boundaries
+      summary: Edit the note, the boundaries or the text, or mark reviewed
       description: |
         Changing `start_s` or `end_s` re-cuts the clip and rebuilds the text from the stored
         transcript window. Only allowed once the snip is `ready`.
+
+        `text` replaces the quote text and nothing else: the clip and the transcript are untouched.
+        When a request carries both, the boundaries are applied first and the text last.
       requestBody:
         required: true
         content:
@@ -124,6 +128,59 @@ paths:
               schema: { type: string, format: binary }
         "206": { description: Partial clip audio }
         "404": { $ref: "#/components/responses/Error" }
+  /v1/snips/{id}/window:
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+    get:
+      summary: Audio of the whole transcript window (AAC in MP4). Supports Range requests.
+      description: |
+        For review screens that need to seek beyond the clip. Cut on first request and cached.
+        Accepts `?token=` in place of the Authorization header.
+      security:
+        - bearer: []
+        - queryToken: []
+      responses:
+        "200":
+          description: Window audio
+          content:
+            audio/mp4:
+              schema: { type: string, format: binary }
+        "206": { description: Partial window audio }
+        "404": { $ref: "#/components/responses/Error" }
+  /v1/snips/{id}/extend:
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+    post:
+      summary: Transcribe further out on either side
+      description: |
+        Widens the transcript window and transcribes the whole wider window afresh; nothing is
+        stitched. The snip returns to `pending` until that is done. Its boundaries and clip are kept;
+        its text is rebuilt from the new transcript, replacing any edited text.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                before_s: { type: number, minimum: 0, maximum: 300 }
+                after_s: { type: number, minimum: 0, maximum: 300 }
+      responses:
+        "202":
+          description: Queued
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Snip" }
+        "400": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409":
+          description: Still processing, or the window already reaches the edge of the file
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error: { type: string }
   /v1/snips/{id}/retry:
     parameters:
       - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
@@ -216,6 +273,8 @@ components:
           description: null clears the note
         start_s: { type: number, minimum: 0 }
         end_s: { type: number, minimum: 0 }
+        text: { type: string, description: Replaces the quote text only }
+        reviewed: { type: boolean }
     Media:
       type: object
       properties:
@@ -279,3 +338,11 @@ components:
         text: { type: string, description: The quote. Empty when no speech was found. }
         window: { $ref: "#/components/schemas/Window" }
         clip: { $ref: "#/components/schemas/Clip" }
+        reviewed_at: { type: string, format: date-time, description: Set once the listener has kept the snip }
+        text_edited: { type: boolean, description: True when the text was typed rather than taken from the transcript }
+        pending_window:
+          type: object
+          description: A wider window that has been requested and not transcribed yet
+          properties:
+            start_s: { type: number }
+            end_s: { type: number }

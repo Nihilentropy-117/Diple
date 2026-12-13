@@ -86,6 +86,12 @@
             "words": { "type": "array", "items": { "$ref": "#/$defs/word" } }
           }
         },
+        "reviewed_at": { "type": "string", "format": "date-time" },
+        "text_edited": { "type": "boolean" },
+        "pending_window": {
+          "type": "object",
+          "properties": { "start_s": { "type": "number" }, "end_s": { "type": "number" } }
+        },
         "clip": {
           "type": "object",
           "required": ["file", "duration_s"],
