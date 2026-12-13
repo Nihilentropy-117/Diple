@@ -7,6 +7,12 @@ public struct ABSLibrary: Codable, Identifiable, Equatable, Sendable {
     public let name: String
     public let mediaType: String
 
+    public init(id: String, name: String, mediaType: String) {
+        self.id = id
+        self.name = name
+        self.mediaType = mediaType
+    }
+
     public var isPodcast: Bool { mediaType == "podcast" }
 }
 
@@ -73,6 +79,14 @@ public struct ABSEpisode: Codable, Identifiable, Equatable, Sendable {
     public let duration: Double?
     /// nil when the episode has not been downloaded to the server.
     public let track: ABSTrack?
+
+    public init(id: String, title: String, publishedAt: Date?, duration: Double?, track: ABSTrack?) {
+        self.id = id
+        self.title = title
+        self.publishedAt = publishedAt
+        self.duration = duration
+        self.track = track
+    }
 }
 
 public struct ABSItemDetail: Codable, Equatable, Sendable {
@@ -85,6 +99,19 @@ public struct ABSItemDetail: Codable, Equatable, Sendable {
     public let tracks: [ABSTrack]
     /// Podcast episodes, newest first. Empty for books.
     public let episodes: [ABSEpisode]
+
+    public init(
+        id: String, mediaType: String, title: String, author: String, duration: Double, tracks: [ABSTrack],
+        episodes: [ABSEpisode]
+    ) {
+        self.id = id
+        self.mediaType = mediaType
+        self.title = title
+        self.author = author
+        self.duration = duration
+        self.tracks = tracks
+        self.episodes = episodes
+    }
 
     public var isPodcast: Bool { mediaType == "podcast" }
 }

@@ -45,6 +45,11 @@ public struct ItemGroup: Equatable, Identifiable, Sendable {
     public let title: String
     public let items: [ABSItemSummary]
 
+    public init(title: String, items: [ABSItemSummary]) {
+        self.title = title
+        self.items = items
+    }
+
     public var id: String { title }
 }
 
