@@ -92,6 +92,14 @@ struct SettingsView: View {
                 Text("Over the limit, finished items are removed first, then the least recently played. Pinned items, whatever is playing, and anything with a snip waiting to upload are never removed.")
             }
 
+            Section {
+                Toggle("Show groups as folders", isOn: $model.settings.groupsAsFolders)
+            } header: {
+                Text("Library")
+            } footer: {
+                Text("When sorting by author or series, each one becomes a folder to open. Items without that field go in a last folder, such as No series.")
+            }
+
             Section("Playback") {
                 Picker("Skip forward", selection: $model.settings.skipForward) {
                     ForEach(skips, id: \.self) { Text("\(Int($0)) seconds").tag($0) }

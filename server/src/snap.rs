@@ -95,6 +95,114 @@ pub fn drop_stutters(words: &mut Vec<Word>) {
     }
 }
 
+fn norm(token: &str) -> String {
+    token
+        .chars()
+        .filter(|c| c.is_alphanumeric())
+        .flat_map(|c| c.to_lowercase())
+        .collect()
+}
+
+/// Replace the transcript words inside `[start, end]` with the words of `text`.
+///
+/// Words the edit kept hold on to their times. New or changed words are spread evenly across the
+/// gap between their unchanged neighbours, so later boundary moves still land in sensible places.
+pub fn rewrite(words: &mut Vec<Word>, start: f64, end: f64, text: &str) {
+    const EPS: f64 = 0.05;
+    let inside = |w: &Word| {
+        let mid = (w.s + w.e) / 2.0;
+        mid >= start - EPS && mid <= end + EPS
+    };
+    let Some(first) = words.iter().position(inside) else {
+        // Nothing was transcribed here: lay the typed words evenly over the range.
+        let tokens: Vec<&str> = text.split_whitespace().collect();
+        let step = (end - start).max(0.0) / tokens.len().max(1) as f64;
+        let at = words.iter().position(|w| w.s >= end).unwrap_or(words.len());
+        let fresh = tokens.iter().enumerate().map(|(i, t)| Word {
+            w: t.to_string(),
+            s: start + step * i as f64,
+            e: start + step * (i + 1) as f64,
+        });
+        words.splice(at..at, fresh);
+        return;
+    };
+    let last = words.iter().rposition(inside).unwrap_or(first);
+    let old: Vec<Word> = words[first..=last].to_vec();
+    let tokens: Vec<&str> = text.split_whitespace().collect();
+
+    // Longest common subsequence of the old and new words, compared without case or punctuation.
+    let a: Vec<String> = old.iter().map(|w| norm(&w.w)).collect();
+    let b: Vec<String> = tokens.iter().map(|t| norm(t)).collect();
+    let (n, m) = (a.len(), b.len());
+    let mut lcs = vec![vec![0u32; m + 1]; n + 1];
+    for i in (0..n).rev() {
+        for j in (0..m).rev() {
+            lcs[i][j] = if !a[i].is_empty() && a[i] == b[j] {
+                lcs[i + 1][j + 1] + 1
+            } else {
+                lcs[i + 1][j].max(lcs[i][j + 1])
+            };
+        }
+    }
+    let mut times: Vec<Option<(f64, f64)>> = vec![None; m];
+    let (mut i, mut j) = (0, 0);
+    while i < n && j < m {
+        if !a[i].is_empty() && a[i] == b[j] {
+            times[j] = Some((old[i].s, old[i].e));
+            i += 1;
+            j += 1;
+        } else if lcs[i + 1][j] >= lcs[i][j + 1] {
+            i += 1;
+        } else {
+            j += 1;
+        }
+    }
+
+    // Fill each run of unmatched words between the nearest anchors (or the edges of the old span).
+    let (span_start, span_end) = (old[0].s, old[old.len() - 1].e);
+    let mut k = 0;
+    while k < m {
+        if times[k].is_some() {
+            k += 1;
+            continue;
+        }
+        let run_end = (k..m).find(|&x| times[x].is_some()).unwrap_or(m);
+        let left = if k == 0 {
+            span_start
+        } else {
+            times[k - 1].map(|t| t.1).unwrap_or(span_start)
+        };
+        let right = if run_end == m {
+            span_end
+        } else {
+            times[run_end].map(|t| t.0).unwrap_or(span_end)
+        };
+        let right = right.max(left);
+        let step = (right - left) / (run_end - k) as f64;
+        for (offset, slot) in times[k..run_end].iter_mut().enumerate() {
+            *slot = Some((
+                left + step * offset as f64,
+                left + step * (offset + 1) as f64,
+            ));
+        }
+        k = run_end;
+    }
+
+    let fresh: Vec<Word> = tokens
+        .iter()
+        .zip(times)
+        .map(|(t, time)| {
+            let (s, e) = time.unwrap_or((span_start, span_end));
+            Word {
+                w: t.to_string(),
+                s: (s * 1000.0).round() / 1000.0,
+                e: (e * 1000.0).round() / 1000.0,
+            }
+        })
+        .collect();
+    words.splice(first..=last, fresh);
+}
+
 /// Words that fall inside `[start, end]`, joined into readable text.
 pub fn text_between(words: &[Word], start: f64, end: f64) -> String {
     const EPS: f64 = 0.05;
@@ -334,6 +442,49 @@ mod tests {
         drop_stutters(&mut w);
         let got: Vec<&str> = w.iter().map(|x| x.w.as_str()).collect();
         assert_eq!(got, ["next", "address.", "No.", "No."]);
+    }
+
+    #[test]
+    fn rewrite_keeps_times_of_unchanged_words() {
+        let mut w = sample();
+        // Fix one word and add one inside the second sentence ("The quote starts here.").
+        rewrite(&mut w, 10.0, 11.9, "The best quote begins here.");
+        let got: Vec<(&str, f64)> = w.iter().map(|x| (x.w.as_str(), x.s)).collect();
+        assert_eq!(got[2], ("The", 10.0));
+        assert_eq!(got[3].0, "best");
+        assert!(
+            got[3].1 >= 10.4 && got[3].1 < 10.5,
+            "new word sits between its neighbours: {}",
+            got[3].1
+        );
+        assert_eq!(got[4], ("quote", 10.5));
+        assert_eq!(got[5].0, "begins");
+        assert!(got[5].1 >= 10.9 && got[5].1 < 11.5);
+        assert_eq!(got[6], ("here.", 11.5));
+        // Words outside the range are untouched, and the list stays in time order.
+        assert_eq!(got[1], ("stuff.", 0.5));
+        assert_eq!(got[7], ("It", 12.2));
+        assert!(w.windows(2).all(|p| p[0].s <= p[1].s));
+        assert_eq!(text_between(&w, 10.0, 11.9), "The best quote begins here.");
+    }
+
+    #[test]
+    fn rewrite_handles_deletion_empty_text_and_silence() {
+        let mut w = sample();
+        rewrite(&mut w, 12.2, 14.6, "It keeps going.");
+        assert_eq!(text_between(&w, 12.2, 14.6), "It keeps going.");
+        assert_eq!(w.len(), sample().len() - 2);
+
+        let mut w = sample();
+        rewrite(&mut w, 10.0, 11.9, "   ");
+        assert_eq!(text_between(&w, 10.0, 11.9), "");
+        assert_eq!(w.len(), sample().len() - 4);
+
+        // A stretch with no transcribed words gets the typed words laid across it.
+        let mut w = sample();
+        rewrite(&mut w, 3.0, 7.0, "music plays");
+        assert_eq!(text_between(&w, 3.0, 7.0), "music plays");
+        assert!(w.windows(2).all(|p| p[0].s <= p[1].s));
     }
 
     #[test]

@@ -90,8 +90,9 @@ paths:
         Changing `start_s` or `end_s` re-cuts the clip and rebuilds the text from the stored
         transcript window. Only allowed once the snip is `ready`.
 
-        `text` replaces the quote text and nothing else: the clip and the transcript are untouched.
-        When a request carries both, the boundaries are applied first and the text last.
+        `text` corrects the transcript for the stretch the snip covers: the words inside the snip
+        are replaced, unchanged words keep their times, and the clip audio is untouched. When a
+        request carries both, the boundaries are applied first and the text last.
       requestBody:
         required: true
         content:
@@ -155,7 +156,7 @@ paths:
       description: |
         Widens the transcript window and transcribes the whole wider window afresh; nothing is
         stitched. The snip returns to `pending` until that is done. Its boundaries and clip are kept;
-        its text is rebuilt from the new transcript, replacing any edited text.
+        its text is rebuilt from the new transcript, discarding any hand corrections.
       requestBody:
         required: true
         content:
@@ -273,7 +274,7 @@ components:
           description: null clears the note
         start_s: { type: number, minimum: 0 }
         end_s: { type: number, minimum: 0 }
-        text: { type: string, description: Replaces the quote text only }
+        text: { type: string, description: Corrected text; rewrites the transcript words inside the snip }
         reviewed: { type: boolean }
     Media:
       type: object
@@ -339,7 +340,7 @@ components:
         window: { $ref: "#/components/schemas/Window" }
         clip: { $ref: "#/components/schemas/Clip" }
         reviewed_at: { type: string, format: date-time, description: Set once the listener has kept the snip }
-        text_edited: { type: boolean, description: True when the text was typed rather than taken from the transcript }
+        text_edited: { type: boolean, description: True when the transcript was corrected by hand; cleared by a re-transcribe }
         pending_window:
           type: object
           description: A wider window that has been requested and not transcribed yet

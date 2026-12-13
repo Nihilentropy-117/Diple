@@ -240,17 +240,20 @@ async fn update(
         if let Some(w) = &snip.window {
             // Outside the transcribed window there are no words; the text covers what is known.
             snip.text = Some(snap::text_between(&w.words, start, end));
-            snip.text_edited = false;
         }
     }
     if let Some(text) = body.text {
-        // Text edits stay on the text: the clip and the transcript window are untouched.
-        let text = text.trim().to_string();
-        let auto = match (&snip.window, snip.start_s, snip.end_s) {
-            (Some(w), Some(s), Some(e)) => Some(snap::text_between(&w.words, s, e)),
-            _ => None,
-        };
-        snip.text_edited = auto.as_deref() != Some(text.as_str());
+        // A text edit corrects the transcript itself, for the stretch the snip covers. The clip
+        // audio is untouched. Later boundary moves then pick the corrected words up.
+        let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+        if let (Some(w), Some(s), Some(e)) = (snip.window.as_mut(), snip.start_s, snip.end_s) {
+            if snap::text_between(&w.words, s, e) != text {
+                snap::rewrite(&mut w.words, s, e, &text);
+                snip.text_edited = true;
+            }
+        } else if snip.text.as_deref() != Some(text.as_str()) {
+            snip.text_edited = true;
+        }
         snip.text = Some(text);
     }
     match body.reviewed {

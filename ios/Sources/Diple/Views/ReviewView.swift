@@ -74,7 +74,7 @@ struct ReviewView: View {
         .task { await load() }
         .onDisappear { audio.pause() }
         .confirmationDialog(
-            "Transcribing more rebuilds the text from the new transcript. Your text edits will be replaced.",
+            "Transcribing more rebuilds the whole transcript from scratch. Your corrections to this snip's text will be lost.",
             isPresented: Binding(get: { confirmExtend != nil }, set: { if !$0 { confirmExtend = nil } }),
             titleVisibility: .visible
         ) {
@@ -146,7 +146,7 @@ struct ReviewView: View {
                     .frame(minHeight: 140)
                     .padding(6)
                     .overlay(RoundedRectangle(cornerRadius: 8).stroke(.quaternary))
-                    Text("Editing changes only this text. The clip and the transcript stay as they are.")
+                    Text("Editing corrects the transcript for this snip. The audio clip stays as it is.")
                         .font(.caption).foregroundStyle(.secondary)
                 }
 
@@ -268,28 +268,56 @@ struct ReviewView: View {
         }
     }
 
+    /// Typed corrections belong to the range they were typed for. Before the range moves they are
+    /// written to the server's transcript, so the move starts from corrected words.
+    private func commitTextIfNeeded() async -> Bool {
+        guard textTouched else { return true }
+        guard let diple = model.diple else { return false }
+        working = "Saving your corrections…"
+        defer { working = nil }
+        do {
+            apply(try await diple.update(id: snipID, pendingUpdate(reviewed: nil)))
+            errorText = nil
+            return true
+        } catch {
+            errorText = error.localizedDescription
+            return false
+        }
+    }
+
     private func tap(_ sentence: TranscriptSentence) {
-        let current = Transcript.selection(sentences, start: start, end: end)
-        selection = Transcript.toggle(sentence.index, in: current)
-        customStart = nil
-        customEnd = nil
-        boundsDidChange()
+        let time = (sentence.start + sentence.end) / 2
+        Task {
+            guard await commitTextIfNeeded() else { return }
+            // Sentences may have been rebuilt by the save; find the tapped one again by time.
+            guard let target = sentences.first(where: { time >= $0.start && time <= $0.end }) ?? sentences.first(where: { $0.index == sentence.index })
+            else { return }
+            let current = Transcript.selection(sentences, start: start, end: end)
+            selection = Transcript.toggle(target.index, in: current)
+            customStart = nil
+            customEnd = nil
+            boundsDidChange()
+        }
     }
 
     private func setStart(_ value: Double) {
-        guard let window else { return }
-        let pinnedEnd = end
-        customStart = min(max(window.startS, value), pinnedEnd - 0.5)
-        customEnd = pinnedEnd
-        boundsDidChange()
+        Task {
+            guard await commitTextIfNeeded(), let window else { return }
+            let pinnedEnd = end
+            customStart = min(max(window.startS, value), pinnedEnd - 0.5)
+            customEnd = pinnedEnd
+            boundsDidChange()
+        }
     }
 
     private func setEnd(_ value: Double) {
-        guard let window else { return }
-        let pinnedStart = start
-        customEnd = max(min(window.endS, value), pinnedStart + 0.5)
-        customStart = pinnedStart
-        boundsDidChange()
+        Task {
+            guard await commitTextIfNeeded(), let window else { return }
+            let pinnedStart = start
+            customEnd = max(min(window.endS, value), pinnedStart + 0.5)
+            customStart = pinnedStart
+            boundsDidChange()
+        }
     }
 
     // MARK: Server calls
@@ -322,8 +350,8 @@ struct ReviewView: View {
         }
     }
 
-    /// The changes on screen as one update. Text is sent only when it was typed, so a moved
-    /// range otherwise gets its text straight from the server's transcript.
+    /// The changes on screen as one update. Text is sent only when it was typed; the server then
+    /// corrects its transcript with it. A moved range otherwise takes its text from the transcript.
     private func pendingUpdate(reviewed: Bool?) -> SnipUpdate {
         SnipUpdate(
             startS: boundsChanged ? start : nil,

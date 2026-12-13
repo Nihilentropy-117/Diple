@@ -9,10 +9,10 @@ This repo holds build phases 0 to 2: the contracts, the server core, and the iOS
 
 | Part | State |
 | --- | --- |
-| Snip service (Rust) | 13 unit tests pass; review, extend and window audio run end to end. Run end to end against Audiobookshelf 2.39.0 with real Whisper (`base.en`, CPU) on synthesized speech, m4b and mp3. |
+| Snip service (Rust) | 15 unit tests pass; review, extend and window audio run end to end. Run end to end against Audiobookshelf 2.39.0 with real Whisper (`base.en`, CPU) on synthesized speech, m4b and mp3. |
 | STT worker (Python) | 6 tests pass; used for the end-to-end runs above. |
 | Contracts | OpenAPI validates; live API responses and real sidecar files validate against the schemas. |
-| iOS core logic (`DipleCore`) | 33 tests pass on Linux, plus 2 live tests against Audiobookshelf and the snip service. |
+| iOS core logic (`DipleCore`) | 34 tests pass on Linux, plus 2 live tests against Audiobookshelf and the snip service. |
 | iOS app (`Diple` target: SwiftUI, AVPlayer, lock-screen controls) | Compiles on Xcode 26.6 in CI. **Never run on a device.** |
 | Docker images and compose files | **Never built.** No Docker daemon was available. The same code ran directly on the host. |
 | GPU transcription | **Not run.** CPU only. |
@@ -146,7 +146,8 @@ What it does:
 - Plays books and podcast episodes with background audio and lock-screen controls.
 - Always plays the server's original file, never a transcode, so positions mean the same thing on both sides.
 - Downloads items for offline play. Per show, new episodes can download on their own. A storage limit removes finished items first, then the least recently played; pinned items stay.
-- Review screen for each snip: listen, tap sentences to trim or extend, set an edge from the playhead, transcribe 60 more seconds either way, edit the quote text, then approve or discard.
+- Review screen for each snip: listen, tap sentences to trim or extend, set an edge from the playhead, transcribe 60 more seconds either way, correct the transcript by editing the quote text, then approve or discard.
+- Optional folders: with the setting on, sorting by author or series shows one folder per value, with a last "No author" or "No series" folder.
 - Snips on a double press of ▶▶ (configurable), from the lock screen or the in-app button, with a confirmation chime.
 - Queues snips on disk and uploads them when the server is reachable.
 - Resumes from whichever heard the item last, this phone or Audiobookshelf, and saves progress back.

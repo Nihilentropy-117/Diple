@@ -99,7 +99,7 @@ public enum LibrarySort {
         case .duration:
             return [ItemGroup(title: "", items: items.sorted { ($0.duration ?? 0) == ($1.duration ?? 0) ? byTitle($0, $1) : ($0.duration ?? 0) > ($1.duration ?? 0) })]
         case .author:
-            let groups = Dictionary(grouping: items) { $0.author.isEmpty ? "Unknown author" : $0.author }
+            let groups = Dictionary(grouping: items) { $0.author.isEmpty ? noAuthor : $0.author }
             return groups.map { name, books in
                 // Within an author: series together and in order, then standalone titles.
                 ItemGroup(title: name, items: books.sorted {
@@ -107,10 +107,7 @@ public enum LibrarySort {
                     return l == r ? bySeries($0, $1) : l.lowercased() < r.lowercased()
                 })
             }
-            .sorted { l, r in
-                let (lk, rk) = (l.items.first.map(authorKey) ?? "", r.items.first.map(authorKey) ?? "")
-                return lk == rk ? l.title < r.title : lk < rk
-            }
+            .sorted(by: authorGroupOrder)
         case .series:
             let inSeries = items.filter { $0.seriesName != nil }
             let alone = items.filter { $0.seriesName == nil }
@@ -118,10 +115,34 @@ public enum LibrarySort {
                 .map { ItemGroup(title: $0.key, items: $0.value.sorted(by: bySeries)) }
                 .sorted { titleKey($0.title) < titleKey($1.title) }
             if !alone.isEmpty {
-                groups.append(ItemGroup(title: "Not in a series", items: alone.sorted(by: byTitle)))
+                groups.append(ItemGroup(title: noSeries, items: alone.sorted(by: byTitle)))
             }
             return groups
         }
+    }
+
+    public static let noAuthor = "No author"
+    public static let noSeries = "No series"
+
+    /// Authors by last name, with the "No author" group always last.
+    static func authorGroupOrder(_ l: ItemGroup, _ r: ItemGroup) -> Bool {
+        if (l.title == noAuthor) != (r.title == noAuthor) { return r.title == noAuthor }
+        let (lk, rk) = (l.items.first.map(authorKey) ?? "", r.items.first.map(authorKey) ?? "")
+        return lk == rk ? l.title < r.title : lk < rk
+    }
+
+    /// True when the sort has a field that items can be filed under.
+    public static func hasFolders(_ sort: BookSort) -> Bool { sort == .author || sort == .series }
+    public static func hasFolders(_ sort: PodcastSort) -> Bool { sort == .author }
+
+    /// Podcasts in sorted groups: one per author for the author sort, a single unnamed group otherwise.
+    public static func podcastGroups(_ items: [ABSItemSummary], by sort: PodcastSort, lastPlayed: [String: Date] = [:]) -> [ItemGroup] {
+        guard sort == .author else {
+            return [ItemGroup(title: "", items: podcasts(items, by: sort, lastPlayed: lastPlayed))]
+        }
+        return Dictionary(grouping: items) { $0.author.isEmpty ? noAuthor : $0.author }
+            .map { ItemGroup(title: $0.key, items: $0.value.sorted(by: byTitle)) }
+            .sorted(by: authorGroupOrder)
     }
 
     public static func podcasts(_ items: [ABSItemSummary], by sort: PodcastSort, lastPlayed: [String: Date] = [:]) -> [ABSItemSummary] {

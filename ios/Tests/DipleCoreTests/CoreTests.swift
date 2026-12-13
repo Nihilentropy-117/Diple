@@ -280,8 +280,27 @@ final class LibraryTests: XCTestCase {
 
     func testSeriesGroups() {
         let groups = LibrarySort.books(shelf, by: .series)
-        XCTAssertEqual(groups.map(\.title), ["Stormlight", "Not in a series"])
+        XCTAssertEqual(groups.map(\.title), ["Stormlight", "No series"])
         XCTAssertEqual(groups[0].items.map(\.id), ["1", "2"])
+    }
+
+    func testItemsMissingTheFieldGoInALastFolder() {
+        let anon = book("9", "Anonymous Tales", "")
+        let byAuthor = LibrarySort.books(shelf + [anon], by: .author)
+        XCTAssertEqual(byAuthor.map(\.title), ["Arkady Martine", "Brandon Sanderson", "No author"])
+        XCTAssertEqual(byAuthor.last?.items.map(\.id), ["9"])
+
+        func pod(_ id: String, _ title: String, _ author: String) -> ABSItemSummary {
+            ABSItemSummary(id: id, mediaType: "podcast", title: title, author: author)
+        }
+        let pods = [pod("a", "Zebra Talk", ""), pod("b", "Shop Talk", "Host B"), pod("c", "Alpha Hour", "Host A"), pod("d", "Beta Hour", "Host A")]
+        let groups = LibrarySort.podcastGroups(pods, by: .author)
+        XCTAssertEqual(groups.map(\.title), ["Host A", "Host B", "No author"])
+        XCTAssertEqual(groups[0].items.map(\.id), ["c", "d"])
+        XCTAssertEqual(LibrarySort.podcastGroups(pods, by: .title).map(\.title), [""])
+        XCTAssertTrue(LibrarySort.hasFolders(BookSort.series))
+        XCTAssertFalse(LibrarySort.hasFolders(BookSort.title))
+        XCTAssertTrue(LibrarySort.hasFolders(PodcastSort.author))
     }
 
     func testDateAndLengthSorts() {

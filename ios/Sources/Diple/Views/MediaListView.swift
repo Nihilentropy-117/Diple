@@ -43,9 +43,15 @@ struct MediaListView: View {
 
     private var groups: [ItemGroup] {
         if podcasts {
-            return [ItemGroup(title: "", items: LibrarySort.podcasts(items, by: model.settings.podcastSort, lastPlayed: model.lastPlayed))]
+            return LibrarySort.podcastGroups(items, by: model.settings.podcastSort, lastPlayed: model.lastPlayed)
         }
         return LibrarySort.books(items, by: model.settings.bookSort, lastPlayed: model.lastPlayed)
+    }
+
+    /// Folders apply when the setting is on, the sort has a field to file under, and nothing is being searched.
+    private var showFolders: Bool {
+        let sortable = podcasts ? LibrarySort.hasFolders(model.settings.podcastSort) : LibrarySort.hasFolders(model.settings.bookSort)
+        return model.settings.groupsAsFolders && sortable && search.trimmingCharacters(in: .whitespaces).isEmpty
     }
 
     var body: some View {
@@ -62,6 +68,19 @@ struct MediaListView: View {
 
             if items.isEmpty {
                 Section { emptyState }
+            } else if showFolders {
+                Section {
+                    ForEach(groups) { group in
+                        NavigationLink(value: FolderRoute(title: group.title, itemIDs: group.items.map(\.id))) {
+                            HStack(spacing: 12) {
+                                Image(systemName: "folder").foregroundStyle(.secondary).frame(width: 28)
+                                Text(group.title)
+                                Spacer(minLength: 0)
+                                Text("\(group.items.count)").foregroundStyle(.secondary).monospacedDigit()
+                            }
+                        }
+                    }
+                }
             } else {
                 ForEach(groups) { group in
                     Section {
@@ -76,6 +95,18 @@ struct MediaListView: View {
         }
         .navigationTitle(podcasts ? "Podcasts" : "Audiobooks")
         .navigationDestination(for: String.self) { ItemView(itemID: $0) }
+        .navigationDestination(for: FolderRoute.self) { route in
+            // Looked up fresh so the folder follows library refreshes and the downloaded-only filter.
+            let inside = (groups.first { $0.title == route.title }?.items) ?? []
+            List(inside) { item in
+                NavigationLink(value: item.id) { row(item) }
+            }
+            .navigationTitle(route.title)
+            .navigationBarTitleDisplayMode(.inline)
+            .overlay {
+                if inside.isEmpty { ContentUnavailableView("Nothing here now", systemImage: "folder") }
+            }
+        }
         .searchable(text: $search)
         .toolbar {
             ToolbarItem(placement: .topBarLeading) {
@@ -160,4 +191,10 @@ struct MediaListView: View {
         if let d = item.duration, d > 0 { parts.append(formatTime(d)) }
         return parts.joined(separator: " · ")
     }
+}
+
+/// One author's or one series' folder.
+struct FolderRoute: Hashable {
+    let title: String
+    let itemIDs: [String]
 }

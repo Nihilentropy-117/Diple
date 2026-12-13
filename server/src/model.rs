@@ -143,7 +143,8 @@ pub struct Snip {
         with = "time::serde::rfc3339::option"
     )]
     pub reviewed_at: Option<OffsetDateTime>,
-    /// True when `text` was typed by the listener rather than taken from the transcript.
+    /// True when the listener has corrected the transcript by editing this snip's text.
+    /// Cleared when the window is transcribed afresh.
     #[serde(default, skip_serializing_if = "is_false")]
     pub text_edited: bool,
     /// A wider window that has been requested and not transcribed yet.
@@ -212,7 +213,7 @@ pub struct UpdateSnip {
     pub start_s: Option<f64>,
     #[serde(default)]
     pub end_s: Option<f64>,
-    /// Replaces the quote text only. The clip and the transcript are left alone.
+    /// Corrected quote text. Rewrites the transcript words inside the snip; the clip is left alone.
     #[serde(default)]
     pub text: Option<String>,
     #[serde(default)]

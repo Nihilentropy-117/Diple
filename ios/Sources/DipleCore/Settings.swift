@@ -17,6 +17,8 @@ public struct AppSettings: Codable, Equatable, Sendable {
     public var episodeSort: EpisodeSort = .newest
     public var booksDownloadedOnly: Bool = false
     public var podcastsDownloadedOnly: Bool = false
+    /// Show author and series groups as folders to open, rather than as headed sections.
+    public var groupsAsFolders: Bool = false
     /// Shows whose new episodes download on their own.
     public var autoDownloadShows: [String] = []
     /// How many of each show's newest episodes the auto-downloader keeps.
@@ -49,6 +51,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
         episodeSort = (try? c.decodeIfPresent(EpisodeSort.self, forKey: .episodeSort)) ?? d.episodeSort
         booksDownloadedOnly = try c.decodeIfPresent(Bool.self, forKey: .booksDownloadedOnly) ?? false
         podcastsDownloadedOnly = try c.decodeIfPresent(Bool.self, forKey: .podcastsDownloadedOnly) ?? false
+        groupsAsFolders = try c.decodeIfPresent(Bool.self, forKey: .groupsAsFolders) ?? false
         autoDownloadShows = try c.decodeIfPresent([String].self, forKey: .autoDownloadShows) ?? []
         autoKeepCount = try c.decodeIfPresent(Int.self, forKey: .autoKeepCount) ?? d.autoKeepCount
         cacheCapGB = try c.decodeIfPresent(Double.self, forKey: .cacheCapGB)
