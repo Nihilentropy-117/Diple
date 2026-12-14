@@ -12,9 +12,11 @@ This repo holds build phases 0 to 2: the contracts, the server core, and the iOS
 | Snip service (Rust) | 22 unit tests pass, including search; review, extend and window audio run end to end. Run end to end against Audiobookshelf 2.39.0 with real Whisper (`base.en`, CPU) on synthesized speech, m4b and mp3. |
 | STT worker (Python) | 6 tests pass; used for the end-to-end runs above. |
 | Contracts | OpenAPI validates; live API responses and real sidecar files validate against the schemas. |
-| iOS core logic (`DipleCore`) | 62 tests pass on Linux, plus 2 live tests against Audiobookshelf and the snip service. |
+| iOS core logic (`DipleCore`) | 68 tests pass on Linux, plus 2 live tests against Audiobookshelf and the snip service. |
 | iOS app (`Diple` target: SwiftUI, AVPlayer, lock-screen controls) | Compiles on Xcode 26.6 in CI. **Never run on a device.** |
 | Search, export formats, held-snip queue, note endpointing (`DipleCore`) | Covered by the unit tests above. Search was not run against a live server from the app. |
+| Offline snip copy, queued edits, the phone's version of the server's transcript correction (`DipleCore`) | Covered by the unit tests above. Never run against a live server. |
+| Offline Snips list, review and export; sync with the server (app screens) | **Not compiled yet, never run.** Needs a `[build]` commit on `main`, then the phone. |
 | Search bar, export sheet, note box, spoken notes (app screens) | **Not compiled yet, never run.** The next `[build]` commit on `main` compiles them. Saving a folder into Files, the microphone with the phone locked, and Bluetooth hands-free all need the phone. See the checklist below. |
 | Docker images and compose files | **Never built.** No Docker daemon was available. The same code ran directly on the host. |
 | GPU transcription | **Not run.** CPU only. |
@@ -155,6 +157,8 @@ What it does:
 - Optional folders: with the setting on, sorting by author or series shows one folder per value, with a last "No author" or "No series" folder.
 - Snips on a double press of ▶▶ (configurable), from the lock screen or the in-app button, with a confirmation chime.
 - Queues snips on disk and uploads them when the server is reachable.
+- Keeps a copy of the server's snips on the phone: the list, each ready snip's transcript, and the audio for snips still to review. Audio for a saved snip is kept once it has been opened. The Snips list, search, the review screen and export work from that copy with no server.
+- Syncs both ways. The server stays the one copy every client shares: the phone fetches what changed there when the app opens, when the network returns, and when the Snips screen opens or is pulled down, so snips made or edited from another client show up. Edits made offline (trim, text, note, approve, discard) show at once, marked "Waiting to sync", and are sent in order when the server is back. If the server refuses one, a banner says why.
 - Resumes from whichever heard the item last, this phone or Audiobookshelf, and saves progress back.
 
 Run the logic tests anywhere Swift is installed:
@@ -191,8 +195,9 @@ Do these in order the first time the app makes sound. They answer the open CarPl
 - Formats iOS cannot decode (Ogg, Opus, WMA) will not play, because nothing is transcoded.
 - Streaming an MP3 without downloading it can report positions a second or two off. Download MP3 items you plan to snip.
 - Auto-download runs while the app is open and the server is in reach. It is not a background task yet.
-- The review screen needs the server: its audio and transcript are not cached on the phone.
-- Search and export need the server too. Snips still waiting to upload are not exported.
+- Offline, the review screen cannot transcribe further out, and a snip the phone has not synced yet (or a saved one never opened, for its audio) is not available. Exporting audio clips needs the server.
+- Sync has no merge: edits made offline are applied on top of whatever the server holds when they arrive. The last change to a field wins, and edits to a snip another client deleted are dropped.
+- Snips still waiting to upload are not exported.
 - Search ignores case for plain ASCII letters only: "ÉCOLE" does not find "école".
 - Spoken notes use the phone's own speech recognition, in the phone's language. A snip waiting for its note is held back from upload until listening ends.
 - `NSAllowsArbitraryLoads` is on so plain-http home servers work.

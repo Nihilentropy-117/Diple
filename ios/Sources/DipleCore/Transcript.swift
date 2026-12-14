@@ -78,4 +78,83 @@ public enum Transcript {
         }
         return sel
     }
+
+    /// A word without case or punctuation, for comparing what was typed with what was heard.
+    static func norm(_ token: String) -> String {
+        String(token.unicodeScalars.filter { CharacterSet.alphanumerics.contains($0) }).lowercased()
+    }
+
+    /// Replace the words inside `[start, end]` with the words of `text`. A port of the server's
+    /// `snap::rewrite`, so a correction typed with no server reads the same once it has synced.
+    ///
+    /// Words the edit kept hold on to their times. New or changed words are spread evenly across
+    /// the gap between their unchanged neighbours.
+    public static func rewrite(_ words: [TranscriptWord], from start: Double, to end: Double, text: String) -> [TranscriptWord] {
+        func inside(_ w: TranscriptWord) -> Bool {
+            let mid = (w.s + w.e) / 2
+            return mid >= start - 0.05 && mid <= end + 0.05
+        }
+        let tokens = text.split(whereSeparator: \.isWhitespace).map(String.init)
+        var out = words
+        guard let first = words.firstIndex(where: inside), let last = words.lastIndex(where: inside) else {
+            // Nothing was transcribed here: lay the typed words evenly over the range.
+            let step = max(end - start, 0) / Double(max(tokens.count, 1))
+            let at = words.firstIndex { $0.s >= end } ?? words.count
+            let fresh = tokens.enumerated().map { i, t in
+                TranscriptWord(w: t, s: start + step * Double(i), e: start + step * Double(i + 1))
+            }
+            out.insert(contentsOf: fresh, at: at)
+            return out
+        }
+        let old = Array(words[first...last])
+
+        // Longest common subsequence of the old and new words.
+        let a = old.map { norm($0.w) }
+        let b = tokens.map(norm)
+        let (n, m) = (a.count, b.count)
+        var lcs = [[Int]](repeating: [Int](repeating: 0, count: m + 1), count: n + 1)
+        for i in stride(from: n - 1, through: 0, by: -1) {
+            for j in stride(from: m - 1, through: 0, by: -1) {
+                lcs[i][j] = !a[i].isEmpty && a[i] == b[j] ? lcs[i + 1][j + 1] + 1 : max(lcs[i + 1][j], lcs[i][j + 1])
+            }
+        }
+        var times = [(s: Double, e: Double)?](repeating: nil, count: m)
+        var (i, j) = (0, 0)
+        while i < n && j < m {
+            if !a[i].isEmpty && a[i] == b[j] {
+                times[j] = (old[i].s, old[i].e)
+                i += 1
+                j += 1
+            } else if lcs[i + 1][j] >= lcs[i][j + 1] {
+                i += 1
+            } else {
+                j += 1
+            }
+        }
+
+        // Fill each run of unmatched words between the nearest anchors, or the edges of the old span.
+        let (spanStart, spanEnd) = (old[0].s, old[old.count - 1].e)
+        var k = 0
+        while k < m {
+            if times[k] != nil {
+                k += 1
+                continue
+            }
+            let runEnd = (k..<m).first { times[$0] != nil } ?? m
+            let left = k == 0 ? spanStart : (times[k - 1]?.e ?? spanStart)
+            let right = max(runEnd == m ? spanEnd : (times[runEnd]?.s ?? spanEnd), left)
+            let step = (right - left) / Double(runEnd - k)
+            for x in k..<runEnd {
+                times[x] = (left + step * Double(x - k), left + step * Double(x - k + 1))
+            }
+            k = runEnd
+        }
+
+        let fresh = zip(tokens, times).map { token, time in
+            let t = time ?? (spanStart, spanEnd)
+            return TranscriptWord(w: token, s: (t.s * 1000).rounded() / 1000, e: (t.e * 1000).rounded() / 1000)
+        }
+        out.replaceSubrange(first...last, with: fresh)
+        return out
+    }
 }

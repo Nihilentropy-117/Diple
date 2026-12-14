@@ -100,7 +100,7 @@ struct ItemView: View {
                     NavigationLink {
                         ReviewView(snipID: snip.id)
                     } label: {
-                        SnipRow(snip: snip, showSource: false)
+                        SnipRow(snip: snip, showSource: false, unsynced: model.unsyncedSnips.contains(snip.id))
                     }
                 }
             }
@@ -153,10 +153,8 @@ struct ItemView: View {
         let found = await model.detail(itemID: itemID)
         if let found { detail = found }
         loaded = true
-        if let found, !found.isPodcast, let diple = model.diple {
-            if let list = try? await diple.snips(itemID: itemID, episodeID: nil) {
-                snips = list
-            }
+        if let found, !found.isPodcast {
+            snips = await model.snips(itemID: itemID)
         }
     }
 }

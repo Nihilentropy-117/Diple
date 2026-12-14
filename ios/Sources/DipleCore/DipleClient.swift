@@ -11,6 +11,8 @@ public struct DipleClient: Sendable {
         self.http = HTTP(base: baseURL, token: token, session: session)
     }
 
+    public var baseURL: URL { http.base }
+
     private struct Health: Decodable { let ok: Bool }
 
     public func health() async throws -> Bool {
@@ -109,6 +111,13 @@ public struct DipleClient: Sendable {
         } catch {
             throw APIError.transport("could not save the clip: \(error.localizedDescription)")
         }
+    }
+
+    /// The audio of the whole transcript window, for keeping on the phone.
+    public func windowAudio(id: String) async throws -> Data {
+        var req = try http.request("GET", "/v1/snips/\(id)/window")
+        req.timeoutInterval = 120  // the server cuts it on first request
+        return try await http.send(req).0
     }
 
     public func snips(itemID: String, episodeID: String?) async throws -> [SnipSummary] {

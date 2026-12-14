@@ -31,6 +31,16 @@ public enum APIError: Error, Equatable, LocalizedError {
         case .badURL, .decoding: return false
         }
     }
+
+    /// True when the server could not be reached at all: no network, or a proxy answering for a
+    /// server that is down. The request itself may be fine, so it is worth keeping for later.
+    public var isUnreachable: Bool {
+        switch self {
+        case .transport: return true
+        case .http(let status, _): return status == 502 || status == 503 || status == 504
+        case .badURL, .decoding: return false
+        }
+    }
 }
 
 /// Tidy a server address typed on a phone keyboard: add a scheme, drop trailing slashes and spaces.
