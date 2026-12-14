@@ -99,15 +99,23 @@ public enum LibrarySort {
         case .duration:
             return [ItemGroup(title: "", items: items.sorted { ($0.duration ?? 0) == ($1.duration ?? 0) ? byTitle($0, $1) : ($0.duration ?? 0) > ($1.duration ?? 0) })]
         case .author:
-            let groups = Dictionary(grouping: items) { $0.author.isEmpty ? noAuthor : $0.author }
-            return groups.map { name, books in
-                // Within an author: series together and in order, then standalone titles.
-                ItemGroup(title: name, items: books.sorted {
-                    let (l, r) = ($0.seriesName ?? "\u{10FFFF}", $1.seriesName ?? "\u{10FFFF}")
-                    return l == r ? bySeries($0, $1) : l.lowercased() < r.lowercased()
-                })
+            // Filed by parsed name, so "Robert Asprin", "Asprin, Robert" and "Robert Asprin (rsv)" share one group.
+            let byKey: [String: [ABSItemSummary]] = Dictionary(grouping: items) { AuthorName.key($0.author) }
+            let keys: [String] = byKey.keys.sorted { (l: String, r: String) -> Bool in
+                if l.isEmpty != r.isEmpty { return r.isEmpty }
+                return l < r
             }
-            .sorted(by: authorGroupOrder)
+            return keys.map { (key: String) -> ItemGroup in
+                let books: [ABSItemSummary] = byKey[key] ?? []
+                let title: String = key.isEmpty ? noAuthor : mostCommon(books.map { AuthorName.filed($0.author) })
+                // Within an author: series together and in order, then standalone titles.
+                let sorted = books.sorted { (a: ABSItemSummary, b: ABSItemSummary) -> Bool in
+                    let l = a.seriesName ?? "\u{10FFFF}"
+                    let r = b.seriesName ?? "\u{10FFFF}"
+                    return l == r ? bySeries(a, b) : l.lowercased() < r.lowercased()
+                }
+                return ItemGroup(title: title, items: sorted)
+            }
         case .series:
             let inSeries = items.filter { $0.seriesName != nil }
             let alone = items.filter { $0.seriesName == nil }
@@ -119,6 +127,18 @@ public enum LibrarySort {
             }
             return groups
         }
+    }
+
+    /// The value that occurs most; ties go to the one that sorts first.
+    static func mostCommon(_ values: [String]) -> String {
+        var counts: [String: Int] = [:]
+        for value in values { counts[value, default: 0] += 1 }
+        var best: (name: String, count: Int)?
+        for (name, count) in counts {
+            if let b = best, b.count > count || (b.count == count && b.name < name) { continue }
+            best = (name, count)
+        }
+        return best?.name ?? ""
     }
 
     public static let noAuthor = "No author"
@@ -169,5 +189,56 @@ public enum LibrarySort {
         let newest = Self.episodes(episodes, by: .newest)
         guard let i = newest.firstIndex(where: { $0.id == id }) else { return (nil, nil) }
         return (i + 1 < newest.count ? newest[i + 1] : nil, i > 0 ? newest[i - 1] : nil)
+    }
+}
+
+/// Reads an author credit as written in library metadata and files it under the first author's last name.
+public enum AuthorName {
+    static let particles: Set<String> = ["van", "von", "de", "del", "della", "der", "den", "di", "du", "la", "le", "st", "st.", "ter", "ten"]
+    static let suffixes: Set<String> = ["jr", "sr", "ii", "iii", "iv", "phd", "md"]
+
+    private static func tidy(_ s: Substring) -> String {
+        s.trimmingCharacters(in: CharacterSet.whitespaces.union(CharacterSet(charactersIn: "-–—_:")))
+    }
+
+    private static func isSuffix(_ word: String) -> Bool {
+        suffixes.contains(word.lowercased().replacingOccurrences(of: ".", with: ""))
+    }
+
+    /// The first credited author, split into given names and family name. Notes in brackets and co-authors are dropped.
+    public static func parse(_ raw: String) -> (given: String, family: String) {
+        var s = raw.replacingOccurrences(of: #"\([^)]*\)|\[[^\]]*\]"#, with: " ", options: .regularExpression)
+        for separator in [";", " & ", " and ", " with "] {
+            if let r = s.range(of: separator, options: .caseInsensitive) { s = String(s[..<r.lowerBound]) }
+        }
+        let parts: [String] = s.split(separator: ",").map(tidy).filter { !$0.isEmpty }
+        guard let head = parts.first else { return ("", "") }
+
+        // "Asprin, Robert" or "Le Guin, Ursula K.": a bare family name before the comma. Anything longer is a list of authors.
+        let headWords: [String] = head.split(separator: " ").map(String.init)
+        let bareFamily = headWords.dropLast().allSatisfy { particles.contains($0.lowercased()) }
+        if parts.count > 1, bareFamily, !isSuffix(parts[1]) { return (parts[1], head) }
+
+        var words = headWords
+        while words.count > 1, let last = words.last, isSuffix(last) { words.removeLast() }
+        guard var family = words.popLast() else { return ("", "") }
+        while words.count > 1, let last = words.last, particles.contains(last.lowercased()) {
+            family = last + " " + family
+            words.removeLast()
+        }
+        return (words.joined(separator: " "), family)
+    }
+
+    /// "Last, First" for the first credited author; empty when there is none.
+    public static func filed(_ raw: String) -> String {
+        let (given, family) = parse(raw)
+        return given.isEmpty ? family : "\(family), \(given)"
+    }
+
+    /// Sort and merge key: family name first, ignoring case, accents, full stops and spacing.
+    public static func key(_ raw: String) -> String {
+        let (given, family) = parse(raw)
+        let folded = "\(family) \(given)".folding(options: [.diacriticInsensitive, .caseInsensitive], locale: nil).lowercased()
+        return folded.replacingOccurrences(of: ".", with: " ").split(separator: " ").joined(separator: " ")
     }
 }

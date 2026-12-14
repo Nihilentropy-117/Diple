@@ -274,8 +274,38 @@ final class LibraryTests: XCTestCase {
 
     func testAuthorGroupsUseLastNamesAndKeepSeriesInOrder() {
         let groups = LibrarySort.books(shelf, by: .author)
-        XCTAssertEqual(groups.map(\.title), ["Arkady Martine", "Brandon Sanderson"])
+        XCTAssertEqual(groups.map(\.title), ["Martine, Arkady", "Sanderson, Brandon"])
         XCTAssertEqual(groups[1].items.map(\.id), ["1", "2", "4"])
+    }
+
+    func testAuthorVariantsMergeIntoOneGroup() {
+        let messy = [
+            book("1", "A", "Robert Asprin"), book("2", "B", "Asprin, Robert"), book("3", "C", "Robert Asprin (rsv)"),
+            book("4", "D", "Robert Asprin, Linda Evans"), book("5", "E", "Robert Asprin, Jody Lynn Nye"),
+            book("6", "F", "Mary H. Herbert – (ebook by Undead)"), book("7", "G", "mary h herbert"),
+            book("8", "H", "L. David Allen"), book("9", "I", "Isaac Asimov"), book("10", "J", "(unknown)"),
+        ]
+        let groups = LibrarySort.books(messy, by: .author)
+        XCTAssertEqual(groups.map(\.title), ["Allen, L. David", "Asimov, Isaac", "Asprin, Robert", "Herbert, Mary H.", "No author"])
+        XCTAssertEqual(groups[2].items.map(\.id), ["1", "2", "3", "4", "5"])
+        XCTAssertEqual(groups[3].items.map(\.id), ["6", "7"])
+
+        XCTAssertEqual(AuthorName.filed("Ursula K. Le Guin"), "Le Guin, Ursula K.")
+        XCTAssertEqual(AuthorName.filed("Le Guin, Ursula K."), "Le Guin, Ursula K.")
+        XCTAssertEqual(AuthorName.filed("Martin Luther King, Jr."), "King, Martin Luther")
+        XCTAssertEqual(AuthorName.filed("Neil Gaiman & Terry Pratchett"), "Gaiman, Neil")
+        XCTAssertEqual(AuthorName.filed("Plato"), "Plato")
+        XCTAssertEqual(AuthorName.key("J.R.R. Tolkien"), AuthorName.key("J. R. R. Tolkien"))
+    }
+
+    func testPodcastWebURL() {
+        let server = URL(string: "https://abs.example.com/audiobookshelf")!
+        XCTAssertEqual(LibrarySnapshot().podcastWebURL(server: server), server)
+        let data = #"{"libraries":[{"id":"lb","name":"Books","mediaType":"book"},{"id":"lp","name":"Pods","mediaType":"podcast"}]}"#
+        let libs = try! JSONDecoder().decode([String: [ABSLibrary]].self, from: data.data(using: .utf8)!)["libraries"]!
+        XCTAssertEqual(
+            LibrarySnapshot(libraries: libs).podcastWebURL(server: server).absoluteString,
+            "https://abs.example.com/audiobookshelf/library/lp")
     }
 
     func testSeriesGroups() {
@@ -287,7 +317,7 @@ final class LibraryTests: XCTestCase {
     func testItemsMissingTheFieldGoInALastFolder() {
         let anon = book("9", "Anonymous Tales", "")
         let byAuthor = LibrarySort.books(shelf + [anon], by: .author)
-        XCTAssertEqual(byAuthor.map(\.title), ["Arkady Martine", "Brandon Sanderson", "No author"])
+        XCTAssertEqual(byAuthor.map(\.title), ["Martine, Arkady", "Sanderson, Brandon", "No author"])
         XCTAssertEqual(byAuthor.last?.items.map(\.id), ["9"])
 
         func pod(_ id: String, _ title: String, _ author: String) -> ABSItemSummary {

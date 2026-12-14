@@ -16,6 +16,12 @@ public struct LibrarySnapshot: Codable, Equatable, Sendable {
     public func items(podcasts: Bool) -> [ABSItemSummary] {
         libraries.filter { $0.isPodcast == podcasts }.flatMap { items[$0.id] ?? [] }
     }
+
+    /// The Audiobookshelf web page for the first podcast library, or the server's front page when none is known.
+    public func podcastWebURL(server: URL) -> URL {
+        guard let id = libraries.first(where: \.isPodcast)?.id else { return server }
+        return server.appendingPathComponent("library").appendingPathComponent(id)
+    }
 }
 
 /// Plain JSON files in one folder. Small enough that a database would be overkill.

@@ -1,4 +1,5 @@
 import DipleCore
+import SafariServices
 import SwiftUI
 
 /// The Audiobooks tab or the Podcasts tab: the cached library, sortable, with a downloaded-only filter.
@@ -9,6 +10,13 @@ struct MediaListView: View {
     @EnvironmentObject private var downloads: Downloads
     @Environment(\.theme) private var theme
     @State private var search = ""
+    @State private var managing: WebPage?
+
+    /// The podcast library in the Audiobookshelf web app, for adding and removing shows.
+    private var manageURL: URL? {
+        guard podcasts, let server = model.settings.absURL else { return nil }
+        return (model.library ?? LibrarySnapshot()).podcastWebURL(server: server)
+    }
 
     private var downloadedOnly: Bool {
         podcasts ? model.settings.podcastsDownloadedOnly : model.settings.booksDownloadedOnly
@@ -86,7 +94,16 @@ struct MediaListView: View {
             ToolbarItem(placement: .topBarLeading) {
                 if model.loadingLibrary { ProgressView() }
             }
+            if let manageURL {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button { managing = WebPage(url: manageURL) } label: { Image(systemName: "globe") }
+                        .accessibilityLabel("Manage podcasts in Audiobookshelf")
+                }
+            }
             ToolbarItem(placement: .topBarTrailing) { sortMenu }
+        }
+        .sheet(item: $managing, onDismiss: { Task { await model.refreshLibrary() } }) { page in
+            SafariView(url: page.url).ignoresSafeArea()
         }
         .refreshable { await model.refreshLibrary() }
         .task(id: model.connectionID) {
@@ -211,4 +228,20 @@ struct MediaListView: View {
 struct FolderRoute: Hashable {
     let title: String
     let itemIDs: [String]
+}
+
+struct WebPage: Identifiable {
+    let url: URL
+    var id: URL { url }
+}
+
+/// An in-app browser sheet. It keeps its own sign-in, so Audiobookshelf asks for a login once.
+struct SafariView: UIViewControllerRepresentable {
+    let url: URL
+
+    func makeUIViewController(context: Context) -> SFSafariViewController {
+        SFSafariViewController(url: url)
+    }
+
+    func updateUIViewController(_ controller: SFSafariViewController, context: Context) {}
 }
