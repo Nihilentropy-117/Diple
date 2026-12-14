@@ -320,6 +320,59 @@ final class LibraryTests: XCTestCase {
         XCTAssertEqual(LibrarySort.episodes(eps, by: .unplayed, played: ["c"]).map(\.id), ["b", "a", "c"])
     }
 
+    func testEpisodeNeighbors() {
+        func ep(_ id: String, _ t: Double) -> ABSEpisode {
+            ABSEpisode(id: id, title: id, publishedAt: Date(timeIntervalSince1970: t), duration: 1, track: nil)
+        }
+        let eps = [ep("a", 1), ep("c", 3), ep("b", 2)]
+        XCTAssertEqual(LibrarySort.neighbors(of: "b", in: eps).older?.id, "a")
+        XCTAssertEqual(LibrarySort.neighbors(of: "b", in: eps).newer?.id, "c")
+        XCTAssertNil(LibrarySort.neighbors(of: "c", in: eps).newer)
+        XCTAssertNil(LibrarySort.neighbors(of: "a", in: eps).older)
+        XCTAssertNil(LibrarySort.neighbors(of: "zz", in: eps).newer)
+    }
+
+    func testChapterMath() throws {
+        let json = #"""
+        {"id":"li_c","mediaType":"book","media":{"metadata":{"title":"T"},"duration":300,
+         "tracks":[{"index":1,"startOffset":0,"duration":300,"contentUrl":"/f/1"}],
+         "chapters":[{"id":1,"start":100,"end":200,"title":" "},{"id":0,"start":0,"end":100,"title":"Intro"},{"id":2,"start":200,"end":300,"title":"End"}]}}
+        """#.data(using: .utf8)!
+        let detail = ABSItemDetail(raw: try JSONDecoder().decode(RawItem.self, from: json))
+        XCTAssertEqual(detail.chapters.map(\.title), ["Intro", "Chapter 1", "End"])
+        XCTAssertEqual(try JSONDecoder().decode(ABSItemDetail.self, from: JSONEncoder().encode(detail)), detail)
+        // A detail saved before chapters existed still decodes.
+        let legacy = #"{"id":"x","mediaType":"book","title":"T","author":"","duration":1,"tracks":[],"episodes":[]}"#.data(using: .utf8)!
+        XCTAssertEqual(try JSONDecoder().decode(ABSItemDetail.self, from: legacy).chapters, [])
+
+        let marks = ChapterMath.marks(chapters: detail.chapters, tracks: detail.tracks)
+        XCTAssertEqual(marks, [0, 100, 200])
+        XCTAssertEqual(ChapterMath.next(from: 50, marks: marks), 100)
+        XCTAssertEqual(ChapterMath.next(from: 99.8, marks: marks), 200)
+        XCTAssertNil(ChapterMath.next(from: 250, marks: marks))
+        XCTAssertEqual(ChapterMath.previous(from: 150, marks: marks), 100)
+        XCTAssertEqual(ChapterMath.previous(from: 101, marks: marks), 0)
+        XCTAssertEqual(ChapterMath.previous(from: 1, marks: marks), 0)
+        XCTAssertEqual(ChapterMath.previous(from: 40, marks: []), 0)
+        XCTAssertEqual(ChapterMath.chapter(at: 150, in: detail.chapters)?.title, "Chapter 1")
+
+        // Without chapters the audio files are the stretches.
+        let files = [
+            ABSTrack(index: 1, startOffset: 0, duration: 60, contentUrl: "/a", mimeType: nil, ext: "mp3"),
+            ABSTrack(index: 2, startOffset: 60, duration: 60, contentUrl: "/b", mimeType: nil, ext: "mp3"),
+        ]
+        XCTAssertEqual(ChapterMath.marks(chapters: [], tracks: files), [0, 60])
+    }
+
+    func testThemeSetting() throws {
+        var s = AppSettings()
+        XCTAssertEqual(s.theme, .system)
+        s.theme = .retro
+        XCTAssertEqual(try JSONDecoder().decode(AppSettings.self, from: JSONEncoder().encode(s)).theme, .retro)
+        let unknown = #"{"theme":"vaporwave"}"#.data(using: .utf8)!
+        XCTAssertEqual(try JSONDecoder().decode(AppSettings.self, from: unknown).theme, .system)
+    }
+
     func testStoreRoundTrip() {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("diple-store-\(UUID().uuidString)")
         let store = LibraryStore(directory: dir)

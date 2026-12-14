@@ -25,6 +25,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
     public var autoKeepCount: Int = 3
     /// Download cache limit in gigabytes. nil means no limit.
     public var cacheCapGB: Double? = nil
+    public var theme: AppTheme = .system
 
     public init() {}
 
@@ -55,6 +56,20 @@ public struct AppSettings: Codable, Equatable, Sendable {
         autoDownloadShows = try c.decodeIfPresent([String].self, forKey: .autoDownloadShows) ?? []
         autoKeepCount = try c.decodeIfPresent(Int.self, forKey: .autoKeepCount) ?? d.autoKeepCount
         cacheCapGB = try c.decodeIfPresent(Double.self, forKey: .cacheCapGB)
+        theme = (try? c.decodeIfPresent(AppTheme.self, forKey: .theme)) ?? d.theme
+    }
+}
+
+/// The app's look. Colors and effects for each live in the app target.
+public enum AppTheme: String, Codable, CaseIterable, Sendable {
+    case system, cyber, retro
+
+    public var label: String {
+        switch self {
+        case .system: return "Standard"
+        case .cyber: return "Cyber / Glitchpunk"
+        case .retro: return "Retro PC"
+        }
     }
 }
 

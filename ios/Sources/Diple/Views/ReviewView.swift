@@ -8,6 +8,7 @@ struct ReviewView: View {
     @EnvironmentObject private var model: AppModel
     @EnvironmentObject private var mainPlayer: Player
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.theme) private var theme
     @StateObject private var audio = ClipPlayer()
 
     @State private var detail: SnipDetail?
@@ -69,6 +70,8 @@ struct ReviewView: View {
                 ProgressView()
             }
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .themedScreen()
         .navigationTitle(detail?.media?.episodeTitle ?? detail?.media?.title ?? "Snip")
         .navigationBarTitleDisplayMode(.inline)
         .task { await load() }
@@ -145,7 +148,9 @@ struct ReviewView: View {
                     .focused($editing)
                     .frame(minHeight: 140)
                     .padding(6)
-                    .overlay(RoundedRectangle(cornerRadius: 8).stroke(.quaternary))
+                    .scrollContentBackground(theme.isStyled ? .hidden : .automatic)
+                    .background(theme.surface ?? .clear)
+                    .overlay(theme.shape(radius: 8).stroke(.quaternary))
                     Text("Editing corrects the transcript for this snip. The audio clip stays as it is.")
                         .font(.caption).foregroundStyle(.secondary)
                 }
@@ -184,7 +189,7 @@ struct ReviewView: View {
                 .padding(.vertical, 6)
                 .padding(.horizontal, 10)
                 .background(selected ? Color.accentColor.opacity(playing ? 0.32 : 0.16) : (playing ? Color.secondary.opacity(0.18) : .clear))
-                .clipShape(RoundedRectangle(cornerRadius: 8))
+                .clipShape(theme.shape(radius: 8))
         }
         .buttonStyle(.plain)
         .contextMenu {
@@ -256,7 +261,7 @@ struct ReviewView: View {
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 10)
-        .background(.bar)
+        .background(theme.barStyle)
     }
 
     // MARK: Editing the range

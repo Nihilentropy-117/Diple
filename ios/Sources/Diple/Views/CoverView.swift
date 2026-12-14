@@ -8,6 +8,7 @@ struct CoverView: View {
     var size: CGFloat = 48
 
     @EnvironmentObject private var model: AppModel
+    @Environment(\.theme) private var theme
     @State private var image: UIImage?
 
     private static var folder: URL {
@@ -26,12 +27,12 @@ struct CoverView: View {
             if let image {
                 Image(uiImage: image).resizable().aspectRatio(contentMode: .fill)
             } else {
-                RoundedRectangle(cornerRadius: size / 8).fill(.quaternary)
+                Rectangle().fill(.quaternary)
                     .overlay(Image(systemName: "headphones").foregroundStyle(.secondary))
             }
         }
         .frame(width: size, height: size)
-        .clipShape(RoundedRectangle(cornerRadius: size / 8))
+        .clipShape(theme.shape(radius: size / 8))
         .task(id: itemID) { await load() }
     }
 

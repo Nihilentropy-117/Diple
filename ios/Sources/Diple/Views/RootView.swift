@@ -25,6 +25,7 @@ struct RootView: View {
         }
         .sheet(isPresented: $model.showPlayer) {
             PlayerView()
+                .themed(Theme.named(model.settings.theme))
         }
         .onChange(of: scenePhase) { _, phase in
             if phase == .active {
@@ -38,6 +39,7 @@ struct RootView: View {
 struct MiniPlayer: View {
     @EnvironmentObject private var model: AppModel
     @EnvironmentObject private var player: Player
+    @Environment(\.theme) private var theme
 
     var body: some View {
         if player.nowPlaying != nil || model.banner != nil {
@@ -53,7 +55,12 @@ struct MiniPlayer: View {
             }
             .padding(.horizontal, 16)
             .padding(.vertical, 10)
-            .background(.bar)
+            .background(theme.barStyle)
+            .overlay(alignment: .top) {
+                if theme.isStyled {
+                    Rectangle().fill(theme.accent ?? .clear).frame(height: 1)
+                }
+            }
         }
     }
 

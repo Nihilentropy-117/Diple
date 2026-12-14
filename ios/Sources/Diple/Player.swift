@@ -31,6 +31,8 @@ final class Player: ObservableObject {
     @Published private(set) var isPlaying = false
     @Published private(set) var isBuffering = false
     @Published private(set) var position: Double = 0
+    /// Chapters of the loaded book. Empty for episodes and for books without chapter marks.
+    @Published private(set) var chapters: [ABSChapter] = []
     @Published var errorMessage: String?
 
     /// Called with the position at the moment of the press.
@@ -45,6 +47,8 @@ final class Player: ObservableObject {
     private let player = AVPlayer()
     private let chime = Chime()
     private var tracks: [PlayableTrack] = []
+    /// Where previous and next land: chapter starts, or file starts without chapters.
+    private var marks: [Double] = []
     private var currentIndex = 0
     private var wantsToPlay = false
     private var resumeAfterInterruption = false
@@ -68,7 +72,7 @@ final class Player: ObservableObject {
 
     // MARK: Loading
 
-    func load(_ info: NowPlaying, tracks newTracks: [PlayableTrack], startAt: Double, autoplay: Bool) {
+    func load(_ info: NowPlaying, tracks newTracks: [PlayableTrack], chapters newChapters: [ABSChapter] = [], startAt: Double, autoplay: Bool) {
         let sorted = newTracks.sorted { $0.track.startOffset < $1.track.startOffset }
         let start = min(max(0, startAt), max(0, info.duration - 1))
         guard let spot = TrackMath.locate(start, in: sorted.map(\.track)) else {
@@ -77,6 +81,8 @@ final class Player: ObservableObject {
         }
         reportProgress()  // save where the previous item stopped before replacing it
         tracks = sorted
+        chapters = newChapters
+        marks = ChapterMath.marks(chapters: newChapters, tracks: sorted.map(\.track))
         nowPlaying = info
         position = start
         errorMessage = nil
@@ -159,6 +165,20 @@ final class Player: ObservableObject {
 
     func skipForward() { seek(to: currentPosition() + settings.skipForward) }
     func skipBackward() { seek(to: currentPosition() - settings.skipBackward) }
+
+    var currentChapter: ABSChapter? { ChapterMath.chapter(at: position, in: chapters) }
+    var hasNextChapter: Bool { ChapterMath.next(from: position, marks: marks) != nil }
+    /// False for a single file without chapters, where "previous" could only throw away the listener's place.
+    var hasPreviousChapter: Bool { marks.count > 1 }
+
+    func nextChapter() {
+        if let target = ChapterMath.next(from: currentPosition(), marks: marks) { seek(to: target) }
+    }
+
+    /// Back to the start of this chapter, or to the one before when already at the start.
+    func previousChapter() {
+        seek(to: ChapterMath.previous(from: currentPosition(), marks: marks))
+    }
 
     func snip() {
         guard let info = nowPlaying else { return }

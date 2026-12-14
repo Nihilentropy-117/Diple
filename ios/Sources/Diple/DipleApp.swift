@@ -10,6 +10,7 @@ struct DipleApp: App {
                 .environmentObject(model)
                 .environmentObject(model.player)
                 .environmentObject(model.downloads)
+                .themed(Theme.named(model.settings.theme))
         }
     }
 }

@@ -35,6 +35,8 @@ final class AppModel: ObservableObject {
     /// One-line status shown briefly over the mini player.
     @Published var banner: String?
     @Published var showPlayer = false
+    /// The book or show the player was loaded from; previous and next move within it.
+    @Published private(set) var playingItem: ABSItemDetail?
 
     let player = Player()
     let downloads = Downloads()
@@ -213,10 +215,11 @@ final class AppModel: ObservableObject {
             author: episode == nil ? item.author : item.title,
             duration: duration,
             coverURL: abs?.coverURL(itemID: item.id))
-        await start(info, tracks: playable)
+        playingItem = item
+        await start(info, tracks: playable, chapters: episode == nil ? item.chapters : [])
     }
 
-    private func start(_ info: NowPlaying, tracks: [PlayableTrack]) async {
+    private func start(_ info: NowPlaying, tracks: [PlayableTrack], chapters: [ABSChapter]) async {
         if player.nowPlaying == info {
             player.play()
             showPlayer = true
@@ -228,8 +231,48 @@ final class AppModel: ObservableObject {
             server = try? await abs?.progress(itemID: info.itemID, episodeID: info.episodeID)
         }
         let startAt = resumePosition(local: positions[info.key], server: server)
-        player.load(info, tracks: tracks, startAt: startAt, autoplay: true)
+        player.load(info, tracks: tracks, chapters: chapters, startAt: startAt, autoplay: true)
         showPlayer = true
+    }
+
+    // MARK: Previous and next
+
+    /// In a book the buttons move by chapter; in a podcast, to the episode published before or after.
+    var playingEpisode: Bool { player.nowPlaying?.episodeID != nil }
+
+    /// Episodes either side of the playing one, counting only those that can play right now.
+    private var episodeNeighbors: (older: ABSEpisode?, newer: ABSEpisode?) {
+        guard let item = playingItem, let info = player.nowPlaying, info.itemID == item.id, let current = info.episodeID
+        else { return (nil, nil) }
+        let reachable = abs != nil && !offline
+        let playable = item.episodes.filter { episode in
+            episode.id == current
+                || downloads.isDownloaded(mediaKey(itemID: item.id, episodeID: episode.id))
+                || (reachable && episode.track != nil)
+        }
+        return LibrarySort.neighbors(of: current, in: playable)
+    }
+
+    var canGoPrevious: Bool {
+        playingEpisode ? episodeNeighbors.older != nil : player.hasPreviousChapter
+    }
+
+    var canGoNext: Bool {
+        playingEpisode ? episodeNeighbors.newer != nil : player.hasNextChapter
+    }
+
+    func goPrevious() {
+        guard playingEpisode else { return player.previousChapter() }
+        if let item = playingItem, let episode = episodeNeighbors.older {
+            Task { await play(item: item, episode: episode) }
+        }
+    }
+
+    func goNext() {
+        guard playingEpisode else { return player.nextChapter() }
+        if let item = playingItem, let episode = episodeNeighbors.newer {
+            Task { await play(item: item, episode: episode) }
+        }
     }
 
     private func progressed(_ info: NowPlaying, position: Double) {

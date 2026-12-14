@@ -4,6 +4,7 @@ import SwiftUI
 /// Snips waiting on the phone, snips to review, and snips already kept.
 struct SnipsView: View {
     @EnvironmentObject private var model: AppModel
+    @Environment(\.theme) private var theme
 
     @State private var showSaved = false
     @State private var toReview: [SnipSummary] = []
@@ -25,64 +26,74 @@ struct SnipsView: View {
                 .listRowInsets(EdgeInsets())
             }
 
-            if !model.pending.isEmpty && !showSaved {
-                Section {
-                    ForEach(model.pending) { snip in
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text(snip.title)
-                            Text("At \(formatTime(snip.request.positionS))").font(.caption).foregroundStyle(.secondary)
-                            if let error = snip.lastError {
-                                Text(error).font(.caption).foregroundStyle(.orange)
-                            }
-                        }
-                        .swipeActions {
-                            Button("Discard", role: .destructive) {
-                                Task { await model.discard(snip) }
-                            }
-                        }
-                    }
-                    Button("Send now") {
-                        Task {
-                            await model.flush()
-                            await load()
-                        }
-                    }
-                } header: {
-                    Text("Waiting to upload")
-                } footer: {
-                    Text("Saved on this phone. They upload on their own once the server is reachable.")
-                }
+            Group {
+                rows
             }
-
-            Section {
-                if model.diple == nil {
-                    Text("Add your Diple server in Settings.").foregroundStyle(.secondary)
-                } else if let errorText {
-                    Text(errorText).foregroundStyle(.secondary)
-                } else if shown.isEmpty && loaded {
-                    Text(showSaved ? "Nothing saved yet. Approve a snip to keep it here." : "Nothing to review.")
-                        .foregroundStyle(.secondary)
-                } else {
-                    ForEach(shown) { snip in
-                        NavigationLink {
-                            ReviewView(snipID: snip.id)
-                        } label: {
-                            SnipRow(snip: snip, showSource: true)
-                        }
-                        .swipeActions {
-                            Button("Discard", role: .destructive) {
-                                Task { await discard(snip) }
-                            }
-                        }
-                    }
-                }
-            }
+            .listRowBackground(theme.surface)
+            .listRowSeparatorTint(theme.separator)
         }
+        .themedScreen()
         .navigationTitle("Snips")
         .onAppear { Task { await load() } }
         .refreshable {
             await model.flush()
             await load()
+        }
+    }
+
+    @ViewBuilder
+    private var rows: some View {
+        if !model.pending.isEmpty && !showSaved {
+            Section {
+                ForEach(model.pending) { snip in
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(snip.title)
+                        Text("At \(formatTime(snip.request.positionS))").font(.caption).foregroundStyle(.secondary)
+                        if let error = snip.lastError {
+                            Text(error).font(.caption).foregroundStyle(.orange)
+                        }
+                    }
+                    .swipeActions {
+                        Button("Discard", role: .destructive) {
+                            Task { await model.discard(snip) }
+                        }
+                    }
+                }
+                Button("Send now") {
+                    Task {
+                        await model.flush()
+                        await load()
+                    }
+                }
+            } header: {
+                Text("Waiting to upload")
+            } footer: {
+                Text("Saved on this phone. They upload on their own once the server is reachable.")
+            }
+        }
+
+        Section {
+            if model.diple == nil {
+                Text("Add your Diple server in Settings.").foregroundStyle(.secondary)
+            } else if let errorText {
+                Text(errorText).foregroundStyle(.secondary)
+            } else if shown.isEmpty && loaded {
+                Text(showSaved ? "Nothing saved yet. Approve a snip to keep it here." : "Nothing to review.")
+                    .foregroundStyle(.secondary)
+            } else {
+                ForEach(shown) { snip in
+                    NavigationLink {
+                        ReviewView(snipID: snip.id)
+                    } label: {
+                        SnipRow(snip: snip, showSource: true)
+                    }
+                    .swipeActions {
+                        Button("Discard", role: .destructive) {
+                            Task { await discard(snip) }
+                        }
+                    }
+                }
+            }
         }
     }
 

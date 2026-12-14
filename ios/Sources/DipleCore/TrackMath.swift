@@ -26,6 +26,32 @@ public enum TrackMath {
     }
 }
 
+/// Where the previous and next buttons land inside a book.
+public enum ChapterMath {
+    /// Jump targets on the item's timeline: chapter starts, or file starts for a book without chapters.
+    public static func marks(chapters: [ABSChapter], tracks: [ABSTrack]) -> [Double] {
+        let starts = chapters.isEmpty ? tracks.map(\.startOffset) : chapters.map(\.start)
+        return Array(Set(starts.map { max(0, $0) })).sorted()
+    }
+
+    /// The first mark after `position`, or nil in the last stretch.
+    public static func next(from position: Double, marks: [Double]) -> Double? {
+        marks.first { $0 > position + 0.5 }
+    }
+
+    /// The start of the current stretch, or of the one before it when `position` is within
+    /// `restartAfter` seconds of that start. Never nil: the first stretch restarts.
+    public static func previous(from position: Double, marks: [Double], restartAfter: Double = 3) -> Double {
+        let current = marks.last { $0 <= position } ?? 0
+        if position - current > restartAfter { return current }
+        return marks.last { $0 < current } ?? current
+    }
+
+    public static func chapter(at position: Double, in chapters: [ABSChapter]) -> ABSChapter? {
+        chapters.last { $0.start <= position } ?? chapters.first
+    }
+}
+
 public func formatTime(_ seconds: Double) -> String {
     guard seconds.isFinite, seconds >= 0 else { return "0:00" }
     let total = Int(seconds.rounded(.down))

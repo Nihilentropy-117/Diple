@@ -89,6 +89,19 @@ public struct ABSEpisode: Codable, Identifiable, Equatable, Sendable {
     }
 }
 
+/// A named stretch of a book's timeline.
+public struct ABSChapter: Codable, Equatable, Sendable {
+    public let start: Double
+    public let end: Double
+    public let title: String
+
+    public init(start: Double, end: Double, title: String) {
+        self.start = start
+        self.end = end
+        self.title = title
+    }
+}
+
 public struct ABSItemDetail: Codable, Equatable, Sendable {
     public let id: String
     public let mediaType: String
@@ -99,10 +112,12 @@ public struct ABSItemDetail: Codable, Equatable, Sendable {
     public let tracks: [ABSTrack]
     /// Podcast episodes, newest first. Empty for books.
     public let episodes: [ABSEpisode]
+    /// Book chapters in order. Empty for podcasts and for books without chapter marks.
+    public let chapters: [ABSChapter]
 
     public init(
         id: String, mediaType: String, title: String, author: String, duration: Double, tracks: [ABSTrack],
-        episodes: [ABSEpisode]
+        episodes: [ABSEpisode], chapters: [ABSChapter] = []
     ) {
         self.id = id
         self.mediaType = mediaType
@@ -111,6 +126,20 @@ public struct ABSItemDetail: Codable, Equatable, Sendable {
         self.duration = duration
         self.tracks = tracks
         self.episodes = episodes
+        self.chapters = chapters
+    }
+
+    // Details saved by a build that predates chapters still load.
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        mediaType = try c.decode(String.self, forKey: .mediaType)
+        title = try c.decode(String.self, forKey: .title)
+        author = try c.decode(String.self, forKey: .author)
+        duration = try c.decode(Double.self, forKey: .duration)
+        tracks = try c.decode([ABSTrack].self, forKey: .tracks)
+        episodes = try c.decode([ABSEpisode].self, forKey: .episodes)
+        chapters = try c.decodeIfPresent([ABSChapter].self, forKey: .chapters) ?? []
     }
 
     public var isPodcast: Bool { mediaType == "podcast" }
@@ -163,12 +192,19 @@ struct RawEpisode: Decodable {
     let audioFile: RawAudioFile?
 }
 
+struct RawChapter: Decodable {
+    let start: Double?
+    let end: Double?
+    let title: String?
+}
+
 struct RawMedia: Decodable {
     let metadata: RawMetadata?
     let duration: Double?
     let numEpisodes: Int?
     let tracks: [RawTrack]?
     let episodes: [RawEpisode]?
+    let chapters: [RawChapter]?
 }
 
 struct RawItem: Decodable {
@@ -282,6 +318,14 @@ extension ABSItemDetail {
         }
         .sorted { ($0.publishedAt ?? .distantPast) > ($1.publishedAt ?? .distantPast) }
 
+        let chapters: [ABSChapter] = (raw.media?.chapters ?? []).enumerated()
+            .compactMap { n, ch in
+                guard let start = ch.start else { return nil }
+                let title = ch.title?.trimmingCharacters(in: .whitespaces) ?? ""
+                return ABSChapter(start: start, end: ch.end ?? start, title: title.isEmpty ? "Chapter \(n + 1)" : title)
+            }
+            .sorted { $0.start < $1.start }
+
         self.init(
             id: raw.id,
             mediaType: raw.mediaType ?? "book",
@@ -289,7 +333,8 @@ extension ABSItemDetail {
             author: meta?.authorName ?? meta?.author ?? "",
             duration: raw.media?.duration ?? tracks.reduce(0) { $0 + $1.duration },
             tracks: tracks,
-            episodes: episodes)
+            episodes: episodes,
+            chapters: chapters)
     }
 }
 

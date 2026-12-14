@@ -7,6 +7,7 @@ struct MediaListView: View {
 
     @EnvironmentObject private var model: AppModel
     @EnvironmentObject private var downloads: Downloads
+    @Environment(\.theme) private var theme
     @State private var search = ""
 
     private var downloadedOnly: Bool {
@@ -56,43 +57,13 @@ struct MediaListView: View {
 
     var body: some View {
         List {
-            if model.offline, let saved = model.library?.savedAt {
-                Section {
-                    Label(
-                        "Offline. Showing the library as of \(saved.formatted(date: .abbreviated, time: .shortened)).",
-                        systemImage: "wifi.slash"
-                    )
-                    .font(.footnote).foregroundStyle(.secondary)
-                }
+            Group {
+                rows
             }
-
-            if items.isEmpty {
-                Section { emptyState }
-            } else if showFolders {
-                Section {
-                    ForEach(groups) { group in
-                        NavigationLink(value: FolderRoute(title: group.title, itemIDs: group.items.map(\.id))) {
-                            HStack(spacing: 12) {
-                                Image(systemName: "folder").foregroundStyle(.secondary).frame(width: 28)
-                                Text(group.title)
-                                Spacer(minLength: 0)
-                                Text("\(group.items.count)").foregroundStyle(.secondary).monospacedDigit()
-                            }
-                        }
-                    }
-                }
-            } else {
-                ForEach(groups) { group in
-                    Section {
-                        ForEach(group.items) { item in
-                            NavigationLink(value: item.id) { row(item) }
-                        }
-                    } header: {
-                        if !group.title.isEmpty { Text(group.title) }
-                    }
-                }
-            }
+            .listRowBackground(theme.surface)
+            .listRowSeparatorTint(theme.separator)
         }
+        .themedScreen()
         .navigationTitle(podcasts ? "Podcasts" : "Audiobooks")
         .navigationDestination(for: String.self) { ItemView(itemID: $0) }
         .navigationDestination(for: FolderRoute.self) { route in
@@ -100,7 +71,10 @@ struct MediaListView: View {
             let inside = (groups.first { $0.title == route.title }?.items) ?? []
             List(inside) { item in
                 NavigationLink(value: item.id) { row(item) }
+                    .listRowBackground(theme.surface)
+                    .listRowSeparatorTint(theme.separator)
             }
+            .themedScreen()
             .navigationTitle(route.title)
             .navigationBarTitleDisplayMode(.inline)
             .overlay {
@@ -117,6 +91,46 @@ struct MediaListView: View {
         .refreshable { await model.refreshLibrary() }
         .task(id: model.connectionID) {
             if model.library == nil || !model.offline { await model.refreshLibrary() }
+        }
+    }
+
+    @ViewBuilder
+    private var rows: some View {
+        if model.offline, let saved = model.library?.savedAt {
+            Section {
+                Label(
+                    "Offline. Showing the library as of \(saved.formatted(date: .abbreviated, time: .shortened)).",
+                    systemImage: "wifi.slash"
+                )
+                .font(.footnote).foregroundStyle(.secondary)
+            }
+        }
+
+        if items.isEmpty {
+            Section { emptyState }
+        } else if showFolders {
+            Section {
+                ForEach(groups) { group in
+                    NavigationLink(value: FolderRoute(title: group.title, itemIDs: group.items.map(\.id))) {
+                        HStack(spacing: 12) {
+                            Image(systemName: "folder").foregroundStyle(.secondary).frame(width: 28)
+                            Text(group.title)
+                            Spacer(minLength: 0)
+                            Text("\(group.items.count)").foregroundStyle(.secondary).monospacedDigit()
+                        }
+                    }
+                }
+            }
+        } else {
+            ForEach(groups) { group in
+                Section {
+                    ForEach(group.items) { item in
+                        NavigationLink(value: item.id) { row(item) }
+                    }
+                } header: {
+                    if !group.title.isEmpty { Text(group.title) }
+                }
+            }
         }
     }
 

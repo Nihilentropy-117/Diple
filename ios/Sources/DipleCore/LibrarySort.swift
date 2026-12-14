@@ -163,4 +163,11 @@ public enum LibrarySort {
         case .unplayed: return newest.filter { !played.contains($0.id) } + newest.filter { played.contains($0.id) }
         }
     }
+
+    /// The episodes published just before and just after the one with `id`, whatever order the list shows.
+    public static func neighbors(of id: String, in episodes: [ABSEpisode]) -> (older: ABSEpisode?, newer: ABSEpisode?) {
+        let newest = Self.episodes(episodes, by: .newest)
+        guard let i = newest.firstIndex(where: { $0.id == id }) else { return (nil, nil) }
+        return (i + 1 < newest.count ? newest[i + 1] : nil, i > 0 ? newest[i - 1] : nil)
+    }
 }

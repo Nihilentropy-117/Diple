@@ -7,6 +7,7 @@ struct ItemView: View {
 
     @EnvironmentObject private var model: AppModel
     @EnvironmentObject private var downloads: Downloads
+    @Environment(\.theme) private var theme
 
     @State private var detail: ABSItemDetail?
     @State private var snips: [SnipSummary] = []
@@ -14,25 +15,13 @@ struct ItemView: View {
 
     var body: some View {
         List {
-            if let detail {
-                Section { header(detail) }
-                if detail.isPodcast {
-                    podcastSections(detail)
-                } else {
-                    bookSections(detail)
-                }
-            } else if loaded {
-                ContentUnavailableView {
-                    Label("Can't load this item", systemImage: "wifi.exclamationmark")
-                } description: {
-                    Text("The server is out of reach and nothing was saved for it.")
-                } actions: {
-                    Button("Try again") { Task { await load() } }
-                }
-            } else {
-                ProgressView().frame(maxWidth: .infinity)
+            Group {
+                rows
             }
+            .listRowBackground(theme.surface)
+            .listRowSeparatorTint(theme.separator)
         }
+        .themedScreen()
         .navigationTitle(detail?.title ?? "")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
@@ -52,6 +41,28 @@ struct ItemView: View {
         }
         .task { await load() }
         .refreshable { await load() }
+    }
+
+    @ViewBuilder
+    private var rows: some View {
+        if let detail {
+            Section { header(detail) }
+            if detail.isPodcast {
+                podcastSections(detail)
+            } else {
+                bookSections(detail)
+            }
+        } else if loaded {
+            ContentUnavailableView {
+                Label("Can't load this item", systemImage: "wifi.exclamationmark")
+            } description: {
+                Text("The server is out of reach and nothing was saved for it.")
+            } actions: {
+                Button("Try again") { Task { await load() } }
+            }
+        } else {
+            ProgressView().frame(maxWidth: .infinity)
+        }
     }
 
     private func header(_ detail: ABSItemDetail) -> some View {
