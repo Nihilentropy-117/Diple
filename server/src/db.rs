@@ -18,6 +18,8 @@ pub struct ListFilter {
     pub abs_episode_id: Option<String>,
     pub status: Option<Status>,
     pub reviewed: Option<bool>,
+    /// Case-insensitive substring of the quote, note, title, author or episode title.
+    pub q: Option<String>,
     pub limit: u32,
     pub offset: u32,
 }
@@ -130,6 +132,20 @@ impl Db {
                 " AND reviewed = 0"
             });
         }
+        if let Some(q) = f.q.as_deref().map(str::trim).filter(|q| !q.is_empty()) {
+            // The quote is searched, not the transcript window: words outside the snip must not match.
+            args.push(format!("%{}%", like_escape(q)));
+            let n = args.len();
+            let fields = [
+                "$.text",
+                "$.note",
+                "$.media.title",
+                "$.media.author",
+                "$.media.episode_title",
+            ]
+            .map(|path| format!("json_extract(json,'{path}') LIKE ?{n} ESCAPE '\\'"));
+            sql.push_str(&format!(" AND ({})", fields.join(" OR ")));
+        }
         let limit = if f.limit == 0 { 100 } else { f.limit.min(1000) };
         sql.push_str(&format!(
             " ORDER BY created_at DESC, id LIMIT {} OFFSET {}",
@@ -196,5 +212,154 @@ impl Db {
             params![path, size as i64, mtime, sha256],
         )?;
         Ok(())
+    }
+}
+
+/// Make `%`, `_` and `\` in a search term match themselves under `LIKE ... ESCAPE '\'`.
+fn like_escape(q: &str) -> String {
+    let mut out = String::with_capacity(q.len());
+    for c in q.chars() {
+        if matches!(c, '\\' | '%' | '_') {
+            out.push('\\');
+        }
+        out.push(c);
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::{Media, Source, Window, Word};
+    use time::OffsetDateTime;
+
+    fn snip(text: &str, note: Option<&str>, media: Media) -> Snip {
+        let now = OffsetDateTime::now_utc();
+        Snip {
+            id: Uuid::new_v4(),
+            status: Status::Ready,
+            error: None,
+            attempts: 0,
+            created_at: now,
+            updated_at: now,
+            source: Source::default(),
+            position_s: 10.0,
+            capture_s: 45.0,
+            note: note.map(str::to_string),
+            media: Some(media),
+            file: None,
+            start_s: Some(1.0),
+            end_s: Some(9.0),
+            text: Some(text.to_string()),
+            window: Some(Window {
+                start_s: 0.0,
+                end_s: 20.0,
+                language: None,
+                words: vec![Word {
+                    w: "outsideword".into(),
+                    s: 15.0,
+                    e: 16.0,
+                }],
+            }),
+            clip: None,
+            reviewed_at: None,
+            text_edited: false,
+            pending_window: None,
+        }
+    }
+
+    fn media(title: &str, author: &str, episode: Option<&str>) -> Media {
+        Media {
+            title: Some(title.into()),
+            author: Some(author.into()),
+            episode_title: episode.map(str::to_string),
+        }
+    }
+
+    fn open() -> (tempfile::TempDir, Db) {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Db::open(&dir.path().join("t.db")).unwrap();
+        (dir, db)
+    }
+
+    fn search(db: &Db, q: &str) -> Vec<String> {
+        let mut found: Vec<String> = db
+            .list(&ListFilter {
+                q: Some(q.into()),
+                ..Default::default()
+            })
+            .unwrap()
+            .into_iter()
+            .map(|s| s.text.unwrap_or_default())
+            .collect();
+        found.sort();
+        found
+    }
+
+    #[test]
+    fn search_matches_each_field_and_ignores_case() {
+        let (_dir, db) = open();
+        db.upsert(&snip(
+            "The obstacle is the way.",
+            Some("for Sam"),
+            media("Meditations", "Aurelius, Marcus", None),
+        ))
+        .unwrap();
+        db.upsert(&snip(
+            "Second quote.",
+            None,
+            media("Some Show", "Host", Some("Episode Nine")),
+        ))
+        .unwrap();
+
+        assert_eq!(search(&db, "OBSTACLE"), ["The obstacle is the way."]);
+        assert_eq!(search(&db, "sam"), ["The obstacle is the way."]);
+        assert_eq!(search(&db, "meditat"), ["The obstacle is the way."]);
+        assert_eq!(search(&db, "aurelius"), ["The obstacle is the way."]);
+        assert_eq!(search(&db, "episode nine"), ["Second quote."]);
+        assert_eq!(search(&db, "nothing like this"), Vec::<String>::new());
+        // Blank means no filter.
+        assert_eq!(search(&db, "  ").len(), 2);
+    }
+
+    #[test]
+    fn search_skips_the_transcript_window() {
+        let (_dir, db) = open();
+        db.upsert(&snip("Inside.", None, media("T", "A", None)))
+            .unwrap();
+        assert!(search(&db, "outsideword").is_empty());
+    }
+
+    #[test]
+    fn search_takes_wildcards_literally() {
+        let (_dir, db) = open();
+        db.upsert(&snip("100% sure", None, media("T", "A", None)))
+            .unwrap();
+        db.upsert(&snip("snake_case", None, media("T", "A", None)))
+            .unwrap();
+        db.upsert(&snip("plain words", None, media("T", "A", None)))
+            .unwrap();
+        assert_eq!(search(&db, "%"), ["100% sure"]);
+        assert_eq!(search(&db, "_"), ["snake_case"]);
+        assert_eq!(search(&db, "e_c"), ["snake_case"]);
+    }
+
+    #[test]
+    fn search_combines_with_reviewed() {
+        let (_dir, db) = open();
+        let mut kept = snip("kept quote", None, media("T", "A", None));
+        kept.reviewed_at = Some(OffsetDateTime::now_utc());
+        db.upsert(&kept).unwrap();
+        db.upsert(&snip("open quote", None, media("T", "A", None)))
+            .unwrap();
+        let found = db
+            .list(&ListFilter {
+                q: Some("quote".into()),
+                reviewed: Some(true),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].text.as_deref(), Some("kept quote"));
     }
 }

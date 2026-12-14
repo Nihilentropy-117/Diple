@@ -496,3 +496,371 @@ final class TranscriptTests: XCTestCase {
         XCTAssertEqual(Transcript.toggle(4, in: nil), 4...4)
     }
 }
+
+final class HeldSnipTests: XCTestCase {
+    func tempFile() -> URL {
+        FileManager.default.temporaryDirectory.appendingPathComponent("diple-queue-\(UUID().uuidString).json")
+    }
+
+    func snip(_ pos: Double, held: Bool = false) -> PendingSnip {
+        PendingSnip(request: SnipRequest(itemID: "li_1", episodeID: nil, position: pos), title: "Book", awaitingNote: held)
+    }
+
+    func testHeldSnipWaitsWhileLaterOnesUpload() async {
+        let q = SnipQueue(file: tempFile())
+        let held = snip(10, held: true)
+        await q.add(held)
+        await q.add(snip(20))
+
+        let sent = Recorder()
+        let delivered = await q.flush { req in await sent.add(req.positionS) }
+        XCTAssertEqual(delivered, 1)
+        let firstRun = await sent.values
+        XCTAssertEqual(firstRun, [20])
+        let left = await q.pending
+        XCTAssertEqual(left.map(\.id), [held.id])
+    }
+
+    func testSetNoteReleasesTheSnipWithItsNote() async {
+        let q = SnipQueue(file: tempFile())
+        let held = snip(10, held: true)
+        await q.add(held)
+        await q.setNote(id: held.id, note: "  for the talk \n")
+
+        let notes = NoteRecorder()
+        let delivered = await q.flush { req in await notes.add(req.note) }
+        XCTAssertEqual(delivered, 1)
+        let got = await notes.values
+        XCTAssertEqual(got, ["for the talk"])
+    }
+
+    func testNoNoteStillReleases() async {
+        let q = SnipQueue(file: tempFile())
+        let held = snip(10, held: true)
+        await q.add(held)
+        await q.setNote(id: held.id, note: nil)
+        let notes = NoteRecorder()
+        let delivered = await q.flush { req in await notes.add(req.note) }
+        XCTAssertEqual(delivered, 1)
+        let got = await notes.values
+        XCTAssertEqual(got, [nil])
+    }
+
+    func testRestartClearsHolds() async {
+        let file = tempFile()
+        let q = SnipQueue(file: file)
+        await q.add(snip(10, held: true))
+        let reopened = await SnipQueue(file: file).pending
+        XCTAssertEqual(reopened.map(\.awaitingNote), [false], "a hold left by a crash must not block the snip forever")
+    }
+
+    func testQueueFromAnOlderBuildStillLoads() throws {
+        let old = #"[{"request":{"id":"a","source":{"abs_item_id":"li_1"},"position_s":5,"pressed_at":"2026-01-01T00:00:00Z"},"title":"Book","attempts":2}]"#
+        let decoded = try JSONDecoder().decode([PendingSnip].self, from: Data(old.utf8))
+        XCTAssertEqual(decoded.first?.attempts, 2)
+        XCTAssertEqual(decoded.first?.awaitingNote, false)
+    }
+}
+
+actor NoteRecorder {
+    var values: [String?] = []
+    func add(_ v: String?) { values.append(v) }
+}
+
+final class DictationEndpointerTests: XCTestCase {
+    func testGivesUpWhenNothingIsSaid() {
+        var e = DictationEndpointer(silence: 2, noSpeech: 5, maxLength: 30)
+        XCTAssertFalse(e.shouldStop(at: 100), "not started yet")
+        e.start(at: 100)
+        XCTAssertFalse(e.shouldStop(at: 104.9))
+        XCTAssertTrue(e.shouldStop(at: 105))
+    }
+
+    func testStopsAfterAPauseOnceSomethingWasSaid() {
+        var e = DictationEndpointer(silence: 2, noSpeech: 5, maxLength: 30)
+        e.start(at: 0)
+        e.heard(at: 4.5)
+        XCTAssertTrue(e.hasHeardSpeech)
+        XCTAssertFalse(e.shouldStop(at: 6.4), "speech moves the deadline past the no-speech limit")
+        XCTAssertTrue(e.shouldStop(at: 6.5))
+        e.heard(at: 6.4)
+        XCTAssertFalse(e.shouldStop(at: 8.3))
+    }
+
+    func testHardLimit() {
+        var e = DictationEndpointer(silence: 2, noSpeech: 5, maxLength: 30)
+        e.start(at: 0)
+        for t in stride(from: 1.0, through: 30.0, by: 1.0) { e.heard(at: t) }
+        XCTAssertFalse(e.shouldStop(at: 29.9))
+        XCTAssertTrue(e.shouldStop(at: 30), "someone who never pauses is still cut off")
+    }
+
+    func testRestartForgetsTheLastNote() {
+        var e = DictationEndpointer()
+        e.start(at: 0)
+        e.heard(at: 1)
+        e.start(at: 50)
+        XCTAssertFalse(e.hasHeardSpeech)
+        XCTAssertFalse(e.shouldStop(at: 54))
+    }
+}
+
+final class SnipExportTests: XCTestCase {
+    let utc = TimeZone(identifier: "UTC")!
+    let exportedAt = Date(timeIntervalSince1970: 1_797_206_400)  // 2026-12-14 00:00 UTC
+
+    /// Build a snip the way the server would send it.
+    func snip(
+        id: String = UUID().uuidString.lowercased(), title: String? = "The Book", author: String? = "Last, First",
+        episode: String? = nil, start: Double? = 10, end: Double? = 25, trackStart: Double? = nil, text: String? = "A quote.",
+        note: String? = nil, created: String? = "2026-11-30T15:04:05Z", reviewed: String? = nil, edited: Bool = false
+    ) -> SnipSummary {
+        var obj: [String: Any] = ["id": id, "status": "ready", "position_s": 20.0]
+        var media: [String: Any] = [:]
+        if let title { media["title"] = title }
+        if let author { media["author"] = author }
+        if let episode { media["episode_title"] = episode }
+        if !media.isEmpty { obj["media"] = media }
+        if let start { obj["start_s"] = start }
+        if let end { obj["end_s"] = end }
+        if let trackStart {
+            obj["file"] = [
+                "root": "/books", "rel_path": "a/b.mp3", "sha256": "00", "size": 1, "duration_s": 100.0, "track_start_s": trackStart,
+                "offset_s": 20.0,
+            ]
+        }
+        if let text { obj["text"] = text }
+        if let note { obj["note"] = note }
+        if let created { obj["created_at"] = created }
+        if let reviewed { obj["reviewed_at"] = reviewed }
+        if edited { obj["text_edited"] = true }
+        let data = try! JSONSerialization.data(withJSONObject: obj)
+        return try! JSONDecoder().decode(SnipSummary.self, from: data)
+    }
+
+    /// A small RFC 4180 reader, written apart from the writer so the two can disagree.
+    func parseCSV(_ raw: String) -> [[String]] {
+        var rows: [[String]] = []
+        var row: [String] = []
+        var field = ""
+        var quoted = false
+        // Work in scalars: Swift treats "\r\n" as one Character, which would hide the line ends.
+        let scalars = Array(raw.unicodeScalars)
+        var i = 0
+        while i < scalars.count {
+            let c = scalars[i]
+            if quoted {
+                if c == "\"" {
+                    if i + 1 < scalars.count, scalars[i + 1] == "\"" {
+                        field.unicodeScalars.append("\"")
+                        i += 1
+                    } else {
+                        quoted = false
+                    }
+                } else {
+                    field.unicodeScalars.append(c)
+                }
+            } else if c == "\"" {
+                quoted = true
+            } else if c == "," {
+                row.append(field)
+                field = ""
+            } else if c == "\r", i + 1 < scalars.count, scalars[i + 1] == "\n" {
+                row.append(field)
+                rows.append(row)
+                row = []
+                field = ""
+                i += 1
+            } else {
+                field.unicodeScalars.append(c)
+            }
+            i += 1
+        }
+        return rows
+    }
+
+    func testSummaryDecodesWithAndWithoutTheNewFields() {
+        let bare = snip(start: nil, end: nil, created: nil)
+        XCTAssertNil(bare.createdAt)
+        XCTAssertNil(bare.file)
+        XCTAssertEqual(bare.itemStartS, 20, "an unprocessed snip stands at its press")
+        XCTAssertNil(bare.itemEndS)
+
+        let second = snip(start: 10, end: 25, trackStart: 3600)
+        XCTAssertEqual(second.createdAt, "2026-11-30T15:04:05Z")
+        XCTAssertEqual(second.itemStartS, 3610, "file times are moved onto the book's timeline")
+        XCTAssertEqual(second.itemEndS, 3625)
+        XCTAssertEqual(snip(start: 10, end: 25).itemStartS, 10)
+    }
+
+    func testUpdateEncodesNoteOnlyWhenSet() throws {
+        func keys(_ u: SnipUpdate) throws -> [String: Any] {
+            try JSONSerialization.jsonObject(with: JSONEncoder().encode(u)) as! [String: Any]
+        }
+        XCTAssertNil(try keys(SnipUpdate(reviewed: true))["note"], "nil must leave the note alone")
+        XCTAssertEqual(try keys(SnipUpdate(note: ""))["note"] as? String, "", "an empty note is sent, and clears it")
+        XCTAssertEqual(try keys(SnipUpdate(note: "hi"))["note"] as? String, "hi")
+    }
+
+    func testDetailDecodesItsNote() throws {
+        let json = #"{"id":"a","status":"ready","note":"remember this"}"#
+        XCTAssertEqual(try JSONDecoder().decode(SnipDetail.self, from: Data(json.utf8)).note, "remember this")
+        let none = #"{"id":"a","status":"ready"}"#
+        XCTAssertNil(try JSONDecoder().decode(SnipDetail.self, from: Data(none.utf8)).note)
+    }
+
+    func testGroupsByBookAndEpisodeInListeningOrder() {
+        let snips = [
+            snip(id: "late", start: 500, text: "late"),
+            snip(id: "ep", title: "A Show", author: "Host", episode: "Episode 2", text: "ep"),
+            snip(id: "early", start: 5, text: "early"),
+            snip(id: "part2", start: 1, trackStart: 3600, text: "part two"),
+            snip(id: "none", title: nil, author: nil, text: "orphan"),
+        ]
+        let groups = SnipExport.groups(snips)
+        XCTAssertEqual(groups.map(\.title), ["A Show", "The Book", nil], "sorted by title, untitled last")
+        XCTAssertEqual(groups[0].episodeTitle, "Episode 2")
+        XCTAssertEqual(groups[1].snips.map(\.id), ["early", "late", "part2"], "a later file sorts after an earlier one")
+        XCTAssertEqual(groups[1].author, "Last, First")
+
+        let namesakes = SnipExport.groups([snip(title: "Poems", author: "A"), snip(title: "Poems", author: "B")])
+        XCTAssertEqual(namesakes.count, 2, "two books that share a title stay apart")
+    }
+
+    func testFileNames() {
+        let book = SnipExport.groups([snip()])[0]
+        XCTAssertEqual(SnipExport.baseName(book), "Last, First - The Book")
+        let episode = SnipExport.groups([snip(title: "A Show", author: "Host", episode: "Ep: 1/2?")])[0]
+        XCTAssertEqual(SnipExport.baseName(episode), "A Show - Ep 1 2", "podcasts are named by show and episode")
+
+        XCTAssertEqual(SnipExport.safeFileName("a/b\\c:d*e?f\"g<h>i|j"), "a b c d e f g h i j")
+        XCTAssertEqual(SnipExport.safeFileName("  .hidden.  "), "hidden")
+        XCTAssertEqual(SnipExport.safeFileName("tab\there\nnewline"), "tab here newline")
+        XCTAssertEqual(SnipExport.safeFileName("///"), "Untitled")
+        XCTAssertEqual(SnipExport.safeFileName(String(repeating: "x", count: 300)).count, 120)
+        XCTAssertEqual(SnipExport.safeFileName("Ünïcödé 日本語"), "Ünïcödé 日本語")
+
+        let untitled = SnipExport.groups([snip(title: nil, author: nil)])[0]
+        XCTAssertEqual(SnipExport.baseName(untitled), "Untitled")
+    }
+
+    func testCollidingNamesAreNumbered() {
+        // Different titles that become the same file name once unsafe characters are gone.
+        let groups = SnipExport.groups([
+            snip(title: "What?", author: "A"), snip(title: "What", author: "A"), snip(title: "WHAT:", author: "a"),
+        ])
+        XCTAssertEqual(groups.count, 3)
+        let names = SnipExport.fileNames(groups)
+        XCTAssertEqual(Set(names.map { $0.lowercased() }).count, 3, "names must differ even without case")
+        XCTAssertTrue(names.allSatisfy { $0.hasSuffix(".md") })
+        XCTAssertEqual(names.filter { $0.contains("(2)") }.count, 1)
+        XCTAssertEqual(names.filter { $0.contains("(3)") }.count, 1)
+    }
+
+    func testMarkdownForABook() {
+        let group = SnipExport.groups([
+            snip(id: "b", start: 3755, text: "Second quote.", note: "  check this  "),
+            snip(id: "a", start: 65, text: "First line.\nSecond line."),
+        ])[0]
+        let md = SnipExport.markdown(group, exportedAt: exportedAt, timeZone: utc)
+        let expected = """
+            ---
+            title: "The Book"
+            author: "Last, First"
+            source: diple
+            exported: 2026-12-14
+            snips: 2
+            ---
+
+            # The Book
+
+            *Last, First*
+
+            > First line.
+            > Second line.
+
+            — 1:05 · snipped 2026-11-30
+
+            ---
+
+            > Second quote.
+
+            — 1:02:35 · snipped 2026-11-30
+
+            **Note:** check this
+
+            """
+        XCTAssertEqual(md, expected)
+        XCTAssertFalse(md.contains("clips/"), "audio is linked only when asked for")
+    }
+
+    func testMarkdownForAnEpisodeWithClips() {
+        let group = SnipExport.groups([snip(id: "abc", title: "A \"Quoted\" Show", author: "Host", episode: "Episode 9")])[0]
+        let md = SnipExport.markdown(group, clipsFolder: "clips", exportedAt: exportedAt, timeZone: utc)
+        XCTAssertTrue(md.contains(#"title: "A \"Quoted\" Show""#), "quotes are escaped in the front matter")
+        XCTAssertTrue(md.contains(#"episode: "Episode 9""#))
+        XCTAssertTrue(md.contains("\n# Episode 9\n\n*A \"Quoted\" Show*\n"))
+        XCTAssertTrue(md.contains("![clip](clips/abc.m4a)"))
+    }
+
+    func testMarkdownWithoutSpeechOrDate() {
+        let group = SnipExport.groups([snip(text: "  ", note: "just the sound", created: nil)])[0]
+        let md = SnipExport.markdown(group, exportedAt: exportedAt, timeZone: utc)
+        XCTAssertTrue(md.contains("*(No speech found.)*\n\n— 0:10\n\n**Note:** just the sound"))
+    }
+
+    func testMarkdownDatesFollowTheTimeZone() throws {
+        // 23:30 UTC is already the next day in Tokyo.
+        let group = SnipExport.groups([snip(created: "2026-11-30T23:30:00.250Z")])[0]
+        let tokyo = try XCTUnwrap(TimeZone(identifier: "Asia/Tokyo"))
+        XCTAssertTrue(SnipExport.markdown(group, exportedAt: exportedAt, timeZone: tokyo).contains("snipped 2026-12-01"))
+        XCTAssertTrue(SnipExport.markdown(group, exportedAt: exportedAt, timeZone: utc).contains("snipped 2026-11-30"))
+    }
+
+    func testExportNames() {
+        XCTAssertEqual(SnipExport.folderName(exportedAt: exportedAt, timeZone: utc), "Diple snips 2026-12-14")
+        XCTAssertEqual(SnipExport.csvFileName(exportedAt: exportedAt, timeZone: utc), "diple-snips-2026-12-14.csv")
+    }
+
+    func testCSVSurvivesAwkwardText() {
+        let awkward = "He said, \"wait\",\r\nthen left.\nNaïve café 日本語"
+        let snips = [
+            snip(
+                id: "one", start: 10, end: 25.3, trackStart: 3600, text: awkward, note: "a, b", reviewed: "2026-12-01T00:00:00Z",
+                edited: true),
+            snip(id: "two", title: "A Show", author: "Host", episode: "Ep 1", start: nil, end: nil, text: nil, created: nil),
+        ]
+        let csv = SnipExport.csv(snips)
+        XCTAssertEqual(csv.unicodeScalars.first, "\u{FEFF}", "the byte-order mark tells spreadsheets this is UTF-8")
+        XCTAssertTrue(csv.hasSuffix("\r\n"))
+
+        let rows = parseCSV(String(csv.unicodeScalars.dropFirst()))
+        XCTAssertEqual(rows.count, 3)
+        XCTAssertEqual(rows[0], SnipExport.csvColumns)
+        XCTAssertEqual(
+            rows[1],
+            [
+                "one", "2026-11-30T15:04:05Z", "2026-12-01T00:00:00Z", "The Book", "Last, First", "", "1:00:10", "1:00:25", "15.3",
+                awkward, "a, b", "true",
+            ])
+        XCTAssertEqual(rows[2], ["two", "", "", "A Show", "Host", "Ep 1", "0:20", "", "", "", "", "false"])
+    }
+
+    func testDictationSettingDefaultsOffAndSurvivesOldSettings() throws {
+        XCTAssertFalse(AppSettings().dictateNote)
+        let old = #"{"chime":true}"#.data(using: .utf8)!
+        XCTAssertFalse(try JSONDecoder().decode(AppSettings.self, from: old).dictateNote)
+        var s = AppSettings()
+        s.dictateNote = true
+        XCTAssertTrue(try JSONDecoder().decode(AppSettings.self, from: JSONEncoder().encode(s)).dictateNote)
+    }
+
+    func testListenTonesAreValidWAVAndDiffer() {
+        let start = ChimeWAV.listenStart()
+        let end = ChimeWAV.listenEnd()
+        XCTAssertEqual(String(decoding: start.prefix(4), as: UTF8.self), "RIFF")
+        XCTAssertEqual(start.count, end.count)
+        XCTAssertNotEqual(start, end)
+        XCTAssertNotEqual(start, ChimeWAV.make())
+    }
+}

@@ -404,6 +404,16 @@ public struct SnipSummary: Decodable, Identifiable, Equatable, Sendable {
         }
     }
 
+    /// The part of the server's file record the app needs.
+    public struct File: Decodable, Equatable, Sendable {
+        /// Where the snip's audio file starts on the item's timeline. 0 for single-file items.
+        public let trackStartS: Double?
+
+        enum CodingKeys: String, CodingKey {
+            case trackStartS = "track_start_s"
+        }
+    }
+
     public let id: String
     public let status: String
     public let error: String?
@@ -415,17 +425,32 @@ public struct SnipSummary: Decodable, Identifiable, Equatable, Sendable {
     public let endS: Double?
     public let reviewedAt: String?
     public let textEdited: Bool?
+    public let createdAt: String?
+    public let file: File?
 
     enum CodingKeys: String, CodingKey {
-        case id, status, error, text, note, media
+        case id, status, error, text, note, media, file
         case positionS = "position_s"
         case startS = "start_s"
         case endS = "end_s"
         case reviewedAt = "reviewed_at"
         case textEdited = "text_edited"
+        case createdAt = "created_at"
     }
 
     public var isReviewed: Bool { reviewedAt != nil }
+
+    /// Where the snip starts on the item's timeline. `startS` counts from the start of one audio
+    /// file, so a multi-file book needs that file's offset added. Before processing, the press stands in.
+    public var itemStartS: Double {
+        guard let startS else { return positionS }
+        return (file?.trackStartS ?? 0) + startS
+    }
+
+    /// Where the snip ends on the item's timeline, once it has been cut.
+    public var itemEndS: Double? {
+        endS.map { (file?.trackStartS ?? 0) + $0 }
+    }
 
     public var isReady: Bool { status == "ready" }
     public var isFailed: Bool { status == "failed" }
@@ -481,6 +506,7 @@ public struct SnipDetail: Decodable, Identifiable, Equatable, Sendable {
     public let status: String
     public let error: String?
     public let text: String?
+    public let note: String?
     public let media: SnipSummary.Media?
     public let startS: Double?
     public let endS: Double?
@@ -490,7 +516,7 @@ public struct SnipDetail: Decodable, Identifiable, Equatable, Sendable {
     public let textEdited: Bool?
 
     enum CodingKeys: String, CodingKey {
-        case id, status, error, text, media, window, file
+        case id, status, error, text, note, media, window, file
         case startS = "start_s"
         case endS = "end_s"
         case reviewedAt = "reviewed_at"
@@ -507,17 +533,20 @@ public struct SnipUpdate: Encodable, Equatable, Sendable {
     public var endS: Double?
     public var text: String?
     public var reviewed: Bool?
+    /// nil leaves the note alone. An empty string clears it: the server stores a blank note as none.
+    public var note: String?
 
     enum CodingKeys: String, CodingKey {
-        case text, reviewed
+        case text, reviewed, note
         case startS = "start_s"
         case endS = "end_s"
     }
 
-    public init(startS: Double? = nil, endS: Double? = nil, text: String? = nil, reviewed: Bool? = nil) {
+    public init(startS: Double? = nil, endS: Double? = nil, text: String? = nil, reviewed: Bool? = nil, note: String? = nil) {
         self.startS = startS
         self.endS = endS
         self.text = text
         self.reviewed = reviewed
+        self.note = note
     }
 }

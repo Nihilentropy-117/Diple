@@ -7,6 +7,7 @@ struct SettingsView: View {
     @State private var absStatus: String?
     @State private var dipleStatus: String?
     @State private var testing = false
+    @State private var dictationStatus: String?
 
     private let captures: [Double] = [20, 30, 45, 60, 90, 120]
     private let skips: [Double] = [10, 15, 30, 45, 60]
@@ -97,6 +98,19 @@ struct SettingsView: View {
         }
 
         Section {
+            Toggle("Ask for a note after each snip", isOn: dictateNote)
+            if let dictationStatus {
+                Text(dictationStatus).font(.footnote).foregroundStyle(.orange)
+            }
+        } header: {
+            Text("Spoken notes")
+        } footer: {
+            Text(
+                "After the chime, playback pauses and Diple listens. Speak your note; it stops after two seconds of quiet, then playback carries on. Press the snip button again to finish early. The note is turned into text on this phone."
+            )
+        }
+
+        Section {
             Picker("Storage limit", selection: $model.settings.cacheCapGB) {
                 Text("No limit").tag(Double?.none)
                 ForEach(caps, id: \.self) { Text("\(Int($0)) GB").tag(Double?.some($0)) }
@@ -127,6 +141,29 @@ struct SettingsView: View {
                 ForEach(skips, id: \.self) { Text("\(Int($0)) seconds").tag($0) }
             }
         }
+    }
+
+    /// Turning the option on asks for the microphone and speech recognition first, here, so the
+    /// system never has to ask in the middle of a drive.
+    private var dictateNote: Binding<Bool> {
+        Binding(
+            get: { model.settings.dictateNote },
+            set: { on in
+                guard on else {
+                    model.settings.dictateNote = false
+                    dictationStatus = nil
+                    return
+                }
+                Task {
+                    if await NoteDictation.requestPermission() {
+                        model.settings.dictateNote = true
+                        dictationStatus = nil
+                    } else {
+                        model.settings.dictateNote = false
+                        dictationStatus = "Allow Microphone and Speech Recognition for Diple in the Settings app, then turn this on."
+                    }
+                }
+            })
     }
 
     private func test() async {

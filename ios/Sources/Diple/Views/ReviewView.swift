@@ -20,11 +20,14 @@ struct ReviewView: View {
     @State private var boundsChanged = false
     @State private var text = ""
     @State private var textTouched = false
+    @State private var note = ""
+    @State private var noteTouched = false
     @State private var working: String?
     @State private var errorText: String?
     @State private var confirmExtend: ExtendSide?
     @State private var confirmDiscard = false
     @FocusState private var editing: Bool
+    @FocusState private var editingNote: Bool
 
     enum ExtendSide: String, Identifiable {
         case before, after
@@ -155,6 +158,27 @@ struct ReviewView: View {
                         .font(.caption).foregroundStyle(.secondary)
                 }
 
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("Note").font(.headline)
+                    TextField(
+                        "Add a note",
+                        text: Binding(
+                            get: { note },
+                            set: {
+                                if $0 != note { noteTouched = true }
+                                note = $0
+                            }),
+                        axis: .vertical
+                    )
+                    .lineLimit(2...6)
+                    .focused($editingNote)
+                    .padding(10)
+                    .background(theme.surface ?? .clear)
+                    .overlay(theme.shape(radius: 8).stroke(.quaternary))
+                    Text("Your own words about this snip. Saved when you tap Approve or Save.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+
                 Button("Discard snip", role: .destructive) { confirmDiscard = true }
                     .frame(maxWidth: .infinity)
                     .padding(.top, 4)
@@ -171,7 +195,10 @@ struct ReviewView: View {
             }
             ToolbarItemGroup(placement: .keyboard) {
                 Spacer()
-                Button("Done") { editing = false }
+                Button("Done") {
+                    editing = false
+                    editingNote = false
+                }
             }
         }
     }
@@ -336,6 +363,10 @@ struct ReviewView: View {
         boundsChanged = false
         text = fresh.text ?? ""
         textTouched = false
+        // A reload in the middle of reviewing must not throw away a note that is still being typed.
+        if !noteTouched {
+            note = fresh.note ?? ""
+        }
         if let url = model.diple?.windowAudioURL(id: fresh.id), fresh.window != nil {
             audio.load(url)
         }
@@ -362,7 +393,8 @@ struct ReviewView: View {
             startS: boundsChanged ? start : nil,
             endS: boundsChanged ? end : nil,
             text: textTouched ? text : nil,
-            reviewed: reviewed)
+            reviewed: reviewed,
+            note: noteTouched ? note : nil)
     }
 
     private func save() async {

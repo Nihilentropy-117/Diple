@@ -6,10 +6,20 @@ public enum ChimeWAV {
     public static let sampleRate = 44_100
 
     public static func make() -> Data {
-        var samples: [Int16] = []
-        samples += tone(frequency: 880, seconds: 0.09)
-        samples += tone(frequency: 1320, seconds: 0.16)
+        wav(tone(frequency: 880, seconds: 0.09) + tone(frequency: 1320, seconds: 0.16))
+    }
 
+    /// "Speak now": three quick rising tones, distinct from the snip chime.
+    public static func listenStart() -> Data {
+        wav(tone(frequency: 660, seconds: 0.07) + tone(frequency: 880, seconds: 0.07) + tone(frequency: 1100, seconds: 0.12))
+    }
+
+    /// "Done listening": the same tones falling.
+    public static func listenEnd() -> Data {
+        wav(tone(frequency: 1100, seconds: 0.07) + tone(frequency: 880, seconds: 0.07) + tone(frequency: 660, seconds: 0.12))
+    }
+
+    static func wav(_ samples: [Int16]) -> Data {
         var data = Data()
         let byteCount = UInt32(samples.count * 2)
         func append32(_ v: UInt32) { withUnsafeBytes(of: v.littleEndian) { data.append(contentsOf: $0) } }

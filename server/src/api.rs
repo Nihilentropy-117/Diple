@@ -175,6 +175,7 @@ struct ListParams {
     episode: Option<String>,
     status: Option<Status>,
     reviewed: Option<bool>,
+    q: Option<String>,
     limit: Option<u32>,
     offset: Option<u32>,
 }
@@ -188,6 +189,7 @@ async fn list(
         abs_episode_id: p.episode,
         status: p.status,
         reviewed: p.reviewed,
+        q: p.q,
         limit: p.limit.unwrap_or(100),
         offset: p.offset.unwrap_or(0),
     })?;
