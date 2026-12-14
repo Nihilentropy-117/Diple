@@ -12,10 +12,10 @@ This repo holds build phases 0 to 2: the contracts, the server core, and the iOS
 | Snip service (Rust) | 22 unit tests pass, including search; review, extend and window audio run end to end. Run end to end against Audiobookshelf 2.39.0 with real Whisper (`base.en`, CPU) on synthesized speech, m4b and mp3. |
 | STT worker (Python) | 6 tests pass; used for the end-to-end runs above. |
 | Contracts | OpenAPI validates; live API responses and real sidecar files validate against the schemas. |
-| iOS core logic (`DipleCore`) | 34 tests pass on Linux, plus 2 live tests against Audiobookshelf and the snip service. |
+| iOS core logic (`DipleCore`) | 62 tests pass on Linux, plus 2 live tests against Audiobookshelf and the snip service. |
 | iOS app (`Diple` target: SwiftUI, AVPlayer, lock-screen controls) | Compiles on Xcode 26.6 in CI. **Never run on a device.** |
-| Search, export formats, held-snip queue, note endpointing (`DipleCore`) | Unit tests. Search was not run against a live server from the app. |
-| Export save dialog, spoken notes | Compile only. **Not run.** Saving a folder into Files, the microphone with the phone locked, and Bluetooth hands-free all need the phone. See the checklist below. |
+| Search, export formats, held-snip queue, note endpointing (`DipleCore`) | Covered by the unit tests above. Search was not run against a live server from the app. |
+| Search bar, export sheet, note box, spoken notes (app screens) | **Not compiled yet, never run.** The next `[build]` commit on `main` compiles them. Saving a folder into Files, the microphone with the phone locked, and Bluetooth hands-free all need the phone. See the checklist below. |
 | Docker images and compose files | **Never built.** No Docker daemon was available. The same code ran directly on the host. |
 | GPU transcription | **Not run.** CPU only. |
 | Steering-wheel buttons, CarPlay, Bluetooth | **Not run.** Needs the phone and the truck. See the checklist below. |
