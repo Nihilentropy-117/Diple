@@ -1,0 +1,332 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Diple — snip quotes from your Audiobookshelf library</title>
+<meta name="description" content="A self-hosted audiobook and podcast player for Audiobookshelf. Press a button, keep the quote.">
+<style>
+  :root {
+    --bg: #f6f1e7;
+    --paper: #fffaf0;
+    --ink: #2b2620;
+    --muted: #6f665a;
+    --line: #e3d9c6;
+    --accent: #c2572b;
+    --accent-soft: #f3dccd;
+    --green: #4f7a5a;
+    --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+    --serif: "Iowan Old Style", "Palatino Linotype", Palatino, Georgia, serif;
+    --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, system-ui, sans-serif;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #1b1916; --paper: #24211d; --ink: #ece4d6; --muted: #a59a89;
+      --line: #3a352e; --accent: #e88355; --accent-soft: #3d2a20; --green: #8dbb97;
+    }
+  }
+  * { box-sizing: border-box; }
+  html { scroll-behavior: smooth; }
+  body {
+    margin: 0; background: var(--bg); color: var(--ink);
+    font: 17px/1.6 var(--sans); -webkit-font-smoothing: antialiased;
+  }
+  a { color: var(--accent); }
+  .wrap { max-width: 1040px; margin: 0 auto; padding: 0 24px; }
+
+  nav { display: flex; justify-content: space-between; align-items: center; padding: 22px 0; }
+  .logo { font: 600 22px var(--serif); letter-spacing: .5px; text-decoration: none; color: var(--ink); }
+  .logo span { color: var(--accent); }
+  nav ul { list-style: none; display: flex; gap: 22px; margin: 0; padding: 0; font-size: 15px; }
+  nav ul a { color: var(--muted); text-decoration: none; }
+  nav ul a:hover { color: var(--ink); }
+
+  .hero { display: grid; grid-template-columns: 1.15fr .85fr; gap: 48px; align-items: center; padding: 48px 0 72px; }
+  .kicker { font: 13px var(--mono); color: var(--muted); text-transform: uppercase; letter-spacing: 1.5px; }
+  h1 { font: 500 clamp(38px, 5.4vw, 60px)/1.08 var(--serif); margin: 14px 0 20px; letter-spacing: -.5px; }
+  h1 em { color: var(--accent); }
+  .lede { font-size: 19px; color: var(--muted); max-width: 32em; }
+  .ctas { display: flex; gap: 12px; flex-wrap: wrap; margin-top: 28px; }
+  .btn { display: inline-block; padding: 11px 20px; border-radius: 999px; text-decoration: none; font-weight: 600; font-size: 15px; }
+  .btn.primary { background: var(--accent); color: #fff; }
+  .btn.ghost { border: 1px solid var(--line); color: var(--ink); background: var(--paper); }
+
+  /* phone mock */
+  .phone {
+    width: 290px; margin: 0 auto; background: var(--paper); border: 1px solid var(--line);
+    border-radius: 42px; padding: 18px; box-shadow: 0 30px 60px -30px rgba(60,40,20,.35);
+  }
+  .screen { border-radius: 28px; background: var(--bg); padding: 22px 18px; }
+  .cover {
+    aspect-ratio: 1; border-radius: 14px; display: grid; place-items: center; text-align: center;
+    background: linear-gradient(140deg, #c2572b, #7a3a5c); color: #fff8ee; font: 500 22px/1.2 var(--serif); padding: 20px;
+  }
+  .cover small { display: block; font: 12px var(--sans); opacity: .8; margin-top: 8px; }
+  .scrub { height: 4px; background: var(--line); border-radius: 2px; margin: 18px 0 6px; position: relative; }
+  .scrub::after { content: ""; position: absolute; left: 0; top: 0; bottom: 0; width: 38%; background: var(--accent); border-radius: 2px; }
+  .times { display: flex; justify-content: space-between; font: 11px var(--mono); color: var(--muted); }
+  .controls { display: flex; justify-content: space-around; align-items: center; margin: 14px 0 6px; font-size: 20px; color: var(--ink); }
+  .controls .play { width: 52px; height: 52px; border-radius: 50%; background: var(--accent); color: #fff; display: grid; place-items: center; }
+  .snipped {
+    margin-top: 14px; background: var(--paper); border: 1px solid var(--line); border-left: 3px solid var(--accent);
+    border-radius: 10px; padding: 10px 12px; font: italic 13.5px/1.45 var(--serif);
+    animation: rise 5s ease-in-out infinite;
+  }
+  .snipped b { display: block; font: 600 10px var(--mono); font-style: normal; color: var(--accent); letter-spacing: 1px; margin-bottom: 4px; }
+  @keyframes rise { 0%,12% { opacity: 0; transform: translateY(8px); } 22%,88% { opacity: 1; transform: none; } 100% { opacity: 0; } }
+  @media (prefers-reduced-motion: reduce) { .snipped { animation: none; } }
+
+  section { padding: 72px 0; border-top: 1px solid var(--line); }
+  h2 { font: 500 34px/1.2 var(--serif); margin: 0 0 12px; }
+  .sub { color: var(--muted); max-width: 40em; margin: 0 0 36px; }
+
+  .steps { display: grid; grid-template-columns: repeat(3, 1fr); gap: 20px; counter-reset: s; }
+  .step { background: var(--paper); border: 1px solid var(--line); border-radius: 16px; padding: 24px; }
+  .step::before { counter-increment: s; content: "0" counter(s); font: 13px var(--mono); color: var(--accent); }
+  .step h3 { margin: 6px 0 8px; font: 600 18px var(--sans); }
+  .step p { margin: 0; color: var(--muted); font-size: 15.5px; }
+
+  .groups { display: grid; grid-template-columns: repeat(2, 1fr); gap: 20px; }
+  .group { background: var(--paper); border: 1px solid var(--line); border-radius: 16px; padding: 26px 28px; }
+  .group h3 { margin: 0 0 14px; font: 600 13px var(--mono); text-transform: uppercase; letter-spacing: 1.4px; color: var(--accent); }
+  .group ul { margin: 0; padding: 0; list-style: none; }
+  .group li { padding: 9px 0 9px 22px; border-top: 1px dashed var(--line); position: relative; font-size: 15.5px; }
+  .group li:first-child { border-top: 0; }
+  .group li::before { content: "❝"; position: absolute; left: 0; top: 8px; color: var(--accent); font-family: var(--serif); }
+  .group li b { font-weight: 600; }
+  .group.wide { grid-column: 1 / -1; }
+  .group.wide ul { columns: 2; column-gap: 40px; }
+  .group.wide li { break-inside: avoid; }
+
+  pre {
+    background: #221e1a; color: #efe5d3; padding: 20px 22px; border-radius: 14px; overflow-x: auto;
+    font: 14px/1.7 var(--mono); margin: 0 0 18px;
+  }
+  pre .c { color: #9c907d; }
+  .setup { display: grid; grid-template-columns: 1fr 1fr; gap: 32px; align-items: start; }
+  .setup ol { margin: 0; padding-left: 20px; }
+  .setup li { margin-bottom: 10px; }
+  code { font: .9em var(--mono); background: var(--accent-soft); padding: 1px 6px; border-radius: 5px; }
+
+  .tree { font: 14px/1.7 var(--mono); background: var(--paper); border: 1px solid var(--line); border-radius: 14px; padding: 18px 22px; white-space: pre; overflow-x: auto; }
+  .tree .d { color: var(--muted); }
+  .tree .s { color: var(--accent); }
+
+  .status { background: var(--paper); border: 1px solid var(--line); border-radius: 16px; padding: 24px 28px; }
+  .status p { margin: 0 0 8px; }
+  .status p:last-child { margin: 0; }
+  .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--green); margin-right: 8px; vertical-align: middle; }
+  .dot.amber { background: #d29b3a; }
+
+  footer { padding: 40px 0 60px; color: var(--muted); font-size: 14px; border-top: 1px solid var(--line); display: flex; justify-content: space-between; flex-wrap: wrap; gap: 12px; }
+
+  @media (max-width: 820px) {
+    .hero, .setup { grid-template-columns: 1fr; }
+    .steps, .groups { grid-template-columns: 1fr; }
+    .group.wide ul { columns: 1; }
+    nav ul { display: none; }
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+
+<nav>
+  <a class="logo" href="#"><span><a class="logo" href="#">Dip<span>❝</span>le</a>gt;</span> Diple</a>
+  <ul>
+    <li><a href="#how">How it works</a></li>
+    <li><a href="#features">Features</a></li>
+    <li><a href="#setup">Setup</a></li>
+    <li><a href="https://github.com/nihilentropy-117/diple">GitHub</a></li>
+  </ul>
+</nav>
+
+<header class="hero">
+  <div>
+    <div class="kicker">For the Audiobookshelf home lab crowd</div>
+    <h1>Hear a good line.<br>Press a button.<br><em>Keep it.</em></h1>
+    <p class="lede">Diple is an iPhone player for your Audiobookshelf library that snips quotes while you listen. Double-tap skip on your steering wheel or headphones, and your own server turns that moment into a clean, sentence-aligned quote with its audio clip. Self-hosted. No accounts. No minute limits.</p>
+    <div class="ctas">
+      <a class="btn primary" href="#setup">Run it at home</a>
+      <a class="btn ghost" href="https://github.com/nihilentropy-117/diple">View the source</a>
+    </div>
+  </div>
+
+  <div class="phone" aria-hidden="true">
+    <div class="screen">
+      <div class="cover">The Long Way Down<small>Chapter 12 · 1.2×</small></div>
+      <div class="scrub"></div>
+      <div class="times"><span>4:12:07</span><span>−6:48:31</span></div>
+      <div class="controls"><span>⏮</span><span>↺15</span><span class="play">❚❚</span><span>30↻</span><span>⏭</span></div>
+      <div class="snipped"><b>SNIPPED · 0:42</b>“You don't get to choose the weather, only the coat you wear into it.”</div>
+    </div>
+  </div>
+</header>
+
+<section id="how">
+  <h2>How a snip works</h2>
+  <p class="sub">You keep your eyes on the road. The phone notes where you were; the server does the rest.</p>
+  <div class="steps">
+    <div class="step">
+      <h3>Press</h3>
+      <p>Double-press ▶▶ on the lock screen, a car's wheel buttons, or a headset. A soft chime confirms it. The snip is saved to disk on the phone first, so a dead zone loses nothing.</p>
+    </div>
+    <div class="step">
+      <h3>Transcribe</h3>
+      <p>When the server is reachable, the phone uploads it. The server finds the same file in your library and runs Whisper over a window around the press.</p>
+    </div>
+    <div class="step">
+      <h3>Keep</h3>
+      <p>The start snaps back to the beginning of the sentence; the end runs on to finish it. You get the quote text and an AAC clip, stored right beside the book.</p>
+    </div>
+  </div>
+</section>
+
+<section id="features">
+  <h2>Everything it does</h2>
+  <p class="sub">A proper player first, a quote catcher second. All of it talks to the Audiobookshelf you already run.</p>
+
+  <div class="groups">
+    <div class="group">
+      <h3>Snipping</h3>
+      <ul>
+        <li><b>Double-press ▶▶ to snip</b>, from the lock screen, steering wheel, headset, or the in-app button</li>
+        <li><b>Configurable trigger:</b> single or double press, ▶▶ or ◀◀, with an adjustable double-press window</li>
+        <li><b>Confirmation chime</b> so you know it caught, eyes-free (can be turned off)</li>
+        <li><b>Offline queue:</b> snips land on disk and upload on their own when the server is back</li>
+        <li><b>Sentence-aligned</b> start and end, so quotes never begin mid-word</li>
+        <li><b>Adjustable reach:</b> choose how far back a snip looks (45 seconds by default)</li>
+        <li>An <b>AAC audio clip</b> for every quote</li>
+        <li><b>Automatic retries</b> if the transcriber was down</li>
+      </ul>
+    </div>
+
+    <div class="group">
+      <h3>Reviewing</h3>
+      <ul>
+        <li><b>Review screen</b> for every snip: listen to the clip and read the quote</li>
+        <li><b>Tap sentences</b> to trim or extend the quote</li>
+        <li><b>Set an edge from the playhead</b> for exact starts and ends</li>
+        <li><b>Transcribe 60 more seconds</b> either way when you need more context</li>
+        <li><b>Fix the transcript</b> by editing the quote text directly</li>
+        <li><b>Approve or discard</b> each one</li>
+        <li>A <b>Snips tab</b> that collects everything you've caught</li>
+      </ul>
+    </div>
+
+    <div class="group">
+      <h3>Listening</h3>
+      <ul>
+        <li><b>Audiobooks and podcasts</b>, in their own tabs</li>
+        <li><b>Background audio</b> and full <b>lock-screen controls</b></li>
+        <li><b>Previous / next</b> by chapter in a book (by file if it has no chapters), by publish order in a podcast</li>
+        <li><b>Playback speed</b> from 0.8× to 2.5×</li>
+        <li><b>Skip intervals</b> of 10 to 60 seconds, forward and back</li>
+        <li><b>Original files only</b>, never a transcode, so positions match the server exactly</li>
+        <li><b>Smart resume</b> from whichever heard it last, the phone or Audiobookshelf, and progress syncs back</li>
+      </ul>
+    </div>
+
+    <div class="group">
+      <h3>Library</h3>
+      <ul>
+        <li><b>Saved copy of your library</b>, so browsing works with no server in reach</li>
+        <li><b>Search</b> across books and shows</li>
+        <li><b>Sort</b> by title, author, series, recently added, recently played, or length</li>
+        <li><b>Author and series folders</b>, with “No author” and “No series” catch-alls</li>
+        <li><b>Author names merged</b>: “Robert Asprin”, “Asprin, Robert” and co-author credits all file under Asprin, Robert</li>
+        <li><b>Downloaded-only filter</b> for when you're off the grid</li>
+        <li><b>Podcast manager</b>: open your Audiobookshelf podcast library in an in-app browser</li>
+      </ul>
+    </div>
+
+    <div class="group">
+      <h3>Downloads</h3>
+      <ul>
+        <li><b>Download anything</b> for offline play</li>
+        <li><b>Auto-download</b> new episodes per show, keeping the newest few</li>
+        <li><b>Storage limit</b> that clears finished items first, then the least recently played</li>
+        <li><b>Pin</b> items so they're never evicted</li>
+      </ul>
+    </div>
+
+    <div class="group">
+      <h3>Looks</h3>
+      <ul>
+        <li><b>Standard</b>: clean, native iOS</li>
+        <li><b>Cyber / Glitchpunk</b>: neon cyan and hot pink on near-black, glitchy edges</li>
+        <li><b>Retro PC</b>: blue-screen DOS palette, monospaced everything</li>
+      </ul>
+    </div>
+
+    <div class="group wide">
+      <h3>The server</h3>
+      <ul>
+        <li><b>Two Docker containers</b>: a small Rust snip service and a Whisper worker</li>
+        <li><b>Runs on CPU</b> by default (<code>small.en</code>, int8, fits a 2 GB card too)</li>
+        <li><b>Optional NVIDIA GPU</b> with one extra compose file</li>
+        <li><b>Transcriber on another box</b>: point it at a worker anywhere on your network</li>
+        <li><b>Local or hosted, per job</b>: send snips to any OpenAI-compatible speech API and keep long jobs local</li>
+        <li><b>Sidecars beside your audio</b> in a <code>.snips/</code> folder that Audiobookshelf ignores</li>
+        <li><b>Read-only library mode</b>: keep sidecars in a central folder instead</li>
+        <li><b>SQLite is only an index</b>: delete it and it rebuilds from the sidecars</li>
+        <li><b>Checksums</b> on every snip, so a re-encoded file is detectable</li>
+        <li><b>Path mapping</b> for when Audiobookshelf and Diple mount the library differently</li>
+        <li><b>M4B, M4A and MP3</b>, with exact cuts even in seek-index-less MP3s</li>
+        <li><b>Bearer token auth</b>, or none on a trusted LAN</li>
+        <li><b>Plain HTTP works</b> for home servers without certificates</li>
+        <li><b>Documented REST API</b> (OpenAPI) for building your own clients or scripts</li>
+      </ul>
+    </div>
+  </div>
+</section>
+
+<section id="setup">
+  <h2>Setup, the short version</h2>
+  <p class="sub">If you already run Audiobookshelf in Docker, this is a ten-minute job.</p>
+  <div class="setup">
+    <div>
+<pre><span class="c"># on the box with your library</span>
+git clone https://github.com/nihilentropy-117/diple
+cd diple
+cp .env.example .env   <span class="c"># fill it in</span>
+docker compose up -d --build
+
+<span class="c"># got a GPU?</span>
+docker compose -f compose.yml \
+  -f compose.gpu.yml up -d --build</pre>
+      <ol>
+        <li>Make an API key in Audiobookshelf under <b>Settings → API Keys</b>.</li>
+        <li>Set your library folders, the Audiobookshelf address, and a Diple token in <code>.env</code>.</li>
+        <li>In the app, open Settings, enter both addresses and keys, then tap <b>Test connections</b>.</li>
+      </ol>
+    </div>
+    <div>
+      <p style="margin-top:0">Your snips live with your books, as plain files you own:</p>
+<div class="tree"><span class="d">Author/Title/</span>
+  book.m4b
+  <span class="s">.snips/</span>
+    <span class="s">book.m4b.json</span>   <span class="d">every snip + transcript</span>
+    <span class="s">7f3a….m4a</span>       <span class="d">one clip per snip</span></div>
+      <p>The iOS app builds from Linux with <a href="https://github.com/xtool-org/xtool">xtool</a>. No Mac needed: <code>cd ios &amp;&amp; xtool dev</code>.</p>
+    </div>
+  </div>
+</section>
+
+<section>
+  <h2>Where it's at</h2>
+  <div class="status">
+    <p><span class="dot"></span>Server and transcriber run end to end against Audiobookshelf 2.39 with real Whisper, on m4b and mp3.</p>
+    <p><span class="dot"></span>The iOS app compiles in CI and ships to TestFlight.</p>
+    <p><span class="dot amber"></span>Early days. CarPlay, steering-wheel buttons and GPU transcription still need real-world miles. Bring your patience and your bug reports.</p>
+  </div>
+</section>
+
+<footer>
+  <span>Diple. Named for the <i>diple</i> (&gt;), the old scribes' mark for “this line is worth quoting.”</span>
+  <a href="https://github.com/nihilentropy-117/diple">github.com/nihilentropy-117/diple</a>
+</footer>
+
+</div>
+</body>
+</html>
