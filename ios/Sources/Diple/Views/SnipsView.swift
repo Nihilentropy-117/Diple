@@ -11,8 +11,20 @@ struct SnipsView: View {
     @State private var saved: [SnipSummary] = []
     @State private var errorText: String?
     @State private var loaded = false
+    @State private var query = ""
+    @State private var searchTask: Task<Void, Never>?
+    @State private var exportMode: ExportMode?
 
     private var shown: [SnipSummary] { showSaved ? saved : toReview }
+    private var search: String { query.trimmingCharacters(in: .whitespacesAndNewlines) }
+
+    /// Snips still on the phone have no text yet, so the search can only match their title and note.
+    private var shownPending: [PendingSnip] {
+        guard !search.isEmpty else { return model.pending }
+        return model.pending.filter {
+            $0.title.localizedCaseInsensitiveContains(search) || ($0.request.note ?? "").localizedCaseInsensitiveContains(search)
+        }
+    }
 
     var body: some View {
         List {
@@ -34,6 +46,43 @@ struct SnipsView: View {
         }
         .themedScreen()
         .navigationTitle("Snips")
+        .searchable(text: $query, prompt: "Search quotes, notes, titles")
+        .onChange(of: query) { _, _ in
+            // Wait for a pause in typing before asking the server.
+            searchTask?.cancel()
+            searchTask = Task {
+                try? await Task.sleep(nanoseconds: 300_000_000)
+                guard !Task.isCancelled else { return }
+                await load()
+            }
+        }
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                Menu {
+                    Button {
+                        exportMode = .keep
+                    } label: {
+                        Label("Export…", systemImage: "square.and.arrow.up")
+                    }
+                    Button(role: .destructive) {
+                        exportMode = .delete
+                    } label: {
+                        Label("Export and delete…", systemImage: "trash")
+                    }
+                } label: {
+                    Image(systemName: "square.and.arrow.up")
+                }
+                .accessibilityLabel("Export")
+                .disabled(model.diple == nil)
+            }
+        }
+        .sheet(item: $exportMode) { mode in
+            ExportSheet(mode: mode, saved: showSaved, query: search) {
+                Task { await load() }
+            }
+            .environmentObject(model)
+            .themed(Theme.named(model.settings.theme))
+        }
         .onAppear { Task { await load() } }
         .refreshable {
             await model.flush()
@@ -43,12 +92,17 @@ struct SnipsView: View {
 
     @ViewBuilder
     private var rows: some View {
-        if !model.pending.isEmpty && !showSaved {
+        if !shownPending.isEmpty && !showSaved {
             Section {
-                ForEach(model.pending) { snip in
+                ForEach(shownPending) { snip in
                     VStack(alignment: .leading, spacing: 3) {
                         Text(snip.title)
                         Text("At \(formatTime(snip.request.positionS))").font(.caption).foregroundStyle(.secondary)
+                        if snip.awaitingNote {
+                            Text("Listening for a note…").font(.caption).foregroundStyle(.secondary)
+                        } else if let note = snip.request.note, !note.isEmpty {
+                            Text(note).font(.caption).foregroundStyle(.secondary)
+                        }
                         if let error = snip.lastError {
                             Text(error).font(.caption).foregroundStyle(.orange)
                         }
@@ -77,6 +131,8 @@ struct SnipsView: View {
                 Text("Add your Diple server in Settings.").foregroundStyle(.secondary)
             } else if let errorText {
                 Text(errorText).foregroundStyle(.secondary)
+            } else if shown.isEmpty && loaded && !search.isEmpty {
+                Text("No snips match “\(search)”.").foregroundStyle(.secondary)
             } else if shown.isEmpty && loaded {
                 Text(showSaved ? "Nothing saved yet. Approve a snip to keep it here." : "Nothing to review.")
                     .foregroundStyle(.secondary)
@@ -99,12 +155,17 @@ struct SnipsView: View {
 
     private func load() async {
         guard let diple = model.diple else { return }
+        let asked = search
         do {
-            async let open = diple.recent(limit: 200, reviewed: false)
-            async let kept = diple.recent(limit: 200, reviewed: true)
-            (toReview, saved) = try await (open, kept)
+            async let open = diple.recent(limit: 200, reviewed: false, query: asked)
+            async let kept = diple.recent(limit: 200, reviewed: true, query: asked)
+            let (review, keep) = try await (open, kept)
+            // A slower answer to an older search must not replace a newer one.
+            guard asked == search else { return }
+            (toReview, saved) = (review, keep)
             errorText = nil
         } catch {
+            guard asked == search else { return }
             errorText = error.localizedDescription
         }
         loaded = true
@@ -148,7 +209,7 @@ struct SnipRow: View {
     private var caption: String {
         var parts: [String] = []
         if showSource, !snip.sourceLabel.isEmpty { parts.append(snip.sourceLabel) }
-        parts.append(formatTime(snip.startS ?? snip.positionS))
+        parts.append(formatTime(snip.itemStartS))
         if snip.textEdited == true { parts.append("Edited") }
         if let note = snip.note, !note.isEmpty { parts.append(note) }
         return parts.joined(separator: " · ")

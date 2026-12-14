@@ -34,11 +34,27 @@ public struct DipleClient: Sendable {
         }
     }
 
-    /// Newest first. `reviewed` nil returns both kinds.
-    public func recent(limit: Int = 50, reviewed: Bool? = nil) async throws -> [SnipSummary] {
-        var query = [("limit", String(limit))]
-        if let reviewed { query.append(("reviewed", reviewed ? "true" : "false")) }
-        return try await http.get(RawSnipList.self, "/v1/snips", query: query).snips
+    /// Newest first. `reviewed` nil returns both kinds. `query` searches quotes, notes and titles.
+    public func recent(limit: Int = 50, reviewed: Bool? = nil, query: String = "", offset: Int = 0) async throws -> [SnipSummary] {
+        var items = [("limit", String(limit))]
+        if offset > 0 { items.append(("offset", String(offset))) }
+        if let reviewed { items.append(("reviewed", reviewed ? "true" : "false")) }
+        let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !q.isEmpty { items.append(("q", q)) }
+        return try await http.get(RawSnipList.self, "/v1/snips", query: items).snips
+    }
+
+    /// Every matching snip, not only the newest page. Export uses this.
+    public func all(reviewed: Bool? = nil, query: String = "", pageSize: Int = 1000) async throws -> [SnipSummary] {
+        var out: [SnipSummary] = []
+        var seen = Set<String>()
+        while true {
+            let page = try await recent(limit: pageSize, reviewed: reviewed, query: query, offset: out.count)
+            // A snip made while paging shifts the pages by one; skip anything already collected.
+            let fresh = page.filter { seen.insert($0.id).inserted }
+            out += fresh
+            if page.count < pageSize || fresh.isEmpty { return out }
+        }
     }
 
     public func snip(id: String) async throws -> SnipDetail {
@@ -76,6 +92,23 @@ public struct DipleClient: Sendable {
     /// Audio covering the whole transcript window. The token rides in the query for the audio player.
     public func windowAudioURL(id: String) -> URL? {
         try? http.url("/v1/snips/\(id)/window", query: http.token.isEmpty ? [] : [("token", http.token)])
+    }
+
+    /// The snip's own audio clip. The token rides in the query for the audio player.
+    public func clipURL(id: String) -> URL? {
+        try? http.url("/v1/snips/\(id)/clip", query: http.token.isEmpty ? [] : [("token", http.token)])
+    }
+
+    /// Fetch the snip's clip and write it to `file`.
+    public func downloadClip(id: String, to file: URL) async throws {
+        var req = try http.request("GET", "/v1/snips/\(id)/clip")
+        req.timeoutInterval = 60
+        let (data, _) = try await http.send(req)
+        do {
+            try data.write(to: file, options: .atomic)
+        } catch {
+            throw APIError.transport("could not save the clip: \(error.localizedDescription)")
+        }
     }
 
     public func snips(itemID: String, episodeID: String?) async throws -> [SnipSummary] {

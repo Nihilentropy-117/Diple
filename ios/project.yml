@@ -44,4 +44,6 @@ targets:
         NSAppTransportSecurity:
           NSAllowsArbitraryLoads: true
         NSLocalNetworkUsageDescription: Diple connects to your Audiobookshelf and Diple servers on your network.
+        NSMicrophoneUsageDescription: Diple records a short spoken note after you snip.
+        NSSpeechRecognitionUsageDescription: Diple turns your spoken note into text on this phone.
         UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]

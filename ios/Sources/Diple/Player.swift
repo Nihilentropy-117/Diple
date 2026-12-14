@@ -39,6 +39,9 @@ final class Player: ObservableObject {
     var onSnip: ((NowPlaying, Double) -> Void)?
     /// Called every few seconds while playing, and on pause.
     var onProgress: ((NowPlaying, Double) -> Void)?
+    /// Asked before any snip or hardware skip press. Answering true means the press was used up,
+    /// which is how a press ends a spoken note early.
+    var interceptPress: (() -> Bool)?
 
     var settings = AppSettings() {
         didSet { applySettings() }
@@ -121,6 +124,11 @@ final class Player: ObservableObject {
         player.replaceCurrentItem(with: item)
     }
 
+    /// Put the audio session back to plain playback after something else borrowed it to record.
+    func restoreSession() {
+        try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .spokenAudio)
+    }
+
     // MARK: Transport
 
     func play() {
@@ -181,6 +189,7 @@ final class Player: ObservableObject {
     }
 
     func snip() {
+        if interceptPress?() == true { return }
         guard let info = nowPlaying else { return }
         let at = currentPosition()
         if settings.chime { chime.play() }
@@ -192,6 +201,7 @@ final class Player: ObservableObject {
     /// Steering-wheel and headset skip keys land here. The detector decides whether a press is a
     /// snip, a skip, or the first half of a double press.
     func remotePress(_ button: RemoteButton) {
+        if interceptPress?() == true { return }
         let now = ProcessInfo.processInfo.systemUptime
         pendingPress?.cancel()
         pendingPress = nil
@@ -411,12 +421,12 @@ final class Player: ObservableObject {
     }
 }
 
-/// Plays the snip confirmation tone through the same output as the book.
+/// Plays a short tone, by default the snip confirmation, through the same output as the book.
 final class Chime {
     private let player: AVAudioPlayer?
 
-    init() {
-        player = try? AVAudioPlayer(data: ChimeWAV.make())
+    init(data: Data = ChimeWAV.make()) {
+        player = try? AVAudioPlayer(data: data)
         player?.volume = 0.7
         player?.prepareToPlay()
     }

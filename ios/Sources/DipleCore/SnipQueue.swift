@@ -6,14 +6,27 @@ public struct PendingSnip: Codable, Equatable, Identifiable, Sendable {
     public var title: String
     public var attempts: Int
     public var lastError: String?
+    /// True while the phone is still listening for this snip's spoken note. Held snips do not upload.
+    public var awaitingNote: Bool
 
     public var id: String { request.id }
 
-    public init(request: SnipRequest, title: String) {
+    public init(request: SnipRequest, title: String, awaitingNote: Bool = false) {
         self.request = request
         self.title = title
         self.attempts = 0
         self.lastError = nil
+        self.awaitingNote = awaitingNote
+    }
+
+    // Decoding tolerates queues saved by an older build that lacked some keys.
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        request = try c.decode(SnipRequest.self, forKey: .request)
+        title = try c.decode(String.self, forKey: .title)
+        attempts = try c.decodeIfPresent(Int.self, forKey: .attempts) ?? 0
+        lastError = try c.decodeIfPresent(String.self, forKey: .lastError)
+        awaitingNote = try c.decodeIfPresent(Bool.self, forKey: .awaitingNote) ?? false
     }
 }
 
@@ -27,7 +40,12 @@ public actor SnipQueue {
     public init(file: URL) {
         self.file = file
         if let data = try? Data(contentsOf: file), let saved = try? JSONDecoder().decode([PendingSnip].self, from: data) {
-            self.items = saved
+            // A hold only outlives the app when it died while listening. Those snips go up without a note.
+            self.items = saved.map { snip in
+                var snip = snip
+                snip.awaitingNote = false
+                return snip
+            }
         } else {
             self.items = []
         }
@@ -45,7 +63,18 @@ public actor SnipQueue {
         save()
     }
 
+    /// Attach the spoken note, if there was one, and let the snip upload.
+    public func setNote(id: String, note: String?) {
+        guard let i = items.firstIndex(where: { $0.id == id }) else { return }
+        let trimmed = note?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if !trimmed.isEmpty { items[i].request.note = trimmed }
+        items[i].awaitingNote = false
+        save()
+    }
+
     /// Try to upload everything, oldest first. Returns how many were delivered.
+    ///
+    /// Snips still waiting for their note are passed over; the ones behind them still go.
     ///
     /// A request the server rejects as malformed is dropped, since retrying cannot fix it. Anything
     /// else (offline, server down, bad token) stays queued and stops the run until next time.
@@ -56,7 +85,9 @@ public actor SnipQueue {
         defer { flushing = false }
 
         var delivered = 0
-        for snip in items {
+        for queued in items {
+            // Read the snip afresh: its note may have arrived while an earlier upload was in flight.
+            guard let snip = items.first(where: { $0.id == queued.id }), !snip.awaitingNote else { continue }
             do {
                 try await send(snip.request)
                 items.removeAll { $0.id == snip.id }

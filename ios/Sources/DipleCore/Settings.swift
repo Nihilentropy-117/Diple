@@ -12,6 +12,8 @@ public struct AppSettings: Codable, Equatable, Sendable {
     public var skipBackward: Double = 15
     public var playbackRate: Double = 1.0
     public var chime: Bool = true
+    /// After each snip, pause and listen for a spoken note.
+    public var dictateNote: Bool = false
     public var bookSort: BookSort = .title
     public var podcastSort: PodcastSort = .title
     public var episodeSort: EpisodeSort = .newest
@@ -47,6 +49,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
         skipBackward = try c.decodeIfPresent(Double.self, forKey: .skipBackward) ?? d.skipBackward
         playbackRate = try c.decodeIfPresent(Double.self, forKey: .playbackRate) ?? d.playbackRate
         chime = try c.decodeIfPresent(Bool.self, forKey: .chime) ?? d.chime
+        dictateNote = try c.decodeIfPresent(Bool.self, forKey: .dictateNote) ?? d.dictateNote
         bookSort = (try? c.decodeIfPresent(BookSort.self, forKey: .bookSort)) ?? d.bookSort
         podcastSort = (try? c.decodeIfPresent(PodcastSort.self, forKey: .podcastSort)) ?? d.podcastSort
         episodeSort = (try? c.decodeIfPresent(EpisodeSort.self, forKey: .episodeSort)) ?? d.episodeSort

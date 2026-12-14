@@ -40,6 +40,7 @@ final class AppModel: ObservableObject {
 
     let player = Player()
     let downloads = Downloads()
+    let dictation = NoteDictation()
 
     private let queue: SnipQueue
     private let store: LibraryStore
@@ -76,6 +77,12 @@ final class AppModel: ObservableObject {
         }
         player.onProgress = { [weak self] info, position in
             self?.progressed(info, position: position)
+        }
+        // While a note is being spoken, any snip or skip press means "that's all".
+        player.interceptPress = { [weak self] in
+            guard let dictation = self?.dictation, dictation.isListening else { return false }
+            dictation.stop()
+            return true
         }
 
         // Coming back into coverage is the moment to send whatever queued up and refresh the library.
@@ -302,12 +309,37 @@ final class AppModel: ObservableObject {
     private func snipped(_ info: NowPlaying, at position: Double) {
         let request = SnipRequest(
             itemID: info.itemID, episodeID: info.episodeID, position: position, capture: settings.captureSeconds)
+        let wantsNote = settings.dictateNote && !dictation.isListening
+        let wasPlaying = player.isPlaying
         show("Snipped at \(formatTime(position))")
         Task {
             // On disk first, then the network: a snip is never only in memory.
-            await queue.add(PendingSnip(request: request, title: info.title))
+            // One that is waiting for its spoken note is held back from upload until the note is in.
+            await queue.add(PendingSnip(request: request, title: info.title, awaitingNote: wantsNote))
             pending = await queue.pending
+            if wantsNote {
+                let note = await takeNote(resume: wasPlaying)
+                await queue.setNote(id: request.id, note: note)
+                pending = await queue.pending
+            }
             await flush()
+        }
+    }
+
+    /// Pause, listen for a spoken note, and carry on. Any failure just means no note.
+    private func takeNote(resume: Bool) async -> String? {
+        try? await Task.sleep(nanoseconds: 350_000_000)  // let the snip chime finish
+        player.pause()
+        let result = await dictation.listen()
+        player.restoreSession()
+        if resume { player.play() }
+        switch result {
+        case .success(let note):
+            if let note { show("Note: \(note)") }
+            return note
+        case .failure(let failure):
+            show("Couldn't take a note: \(failure.message)")
+            return nil
         }
     }
 

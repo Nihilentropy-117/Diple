@@ -1,5 +1,10 @@
 # Plan: search, export, and snip notes
 
+**Status: built.** Two things differ from the text below:
+
+- The review screen has no microphone button. The keyboard's own dictation key works in the note box.
+- CSV rows are ordered by book, then by position in the audio, not newest first.
+
 This plan covers three features:
 
 1. Search on the Snips screen.

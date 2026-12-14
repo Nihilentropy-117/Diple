@@ -9,11 +9,13 @@ This repo holds build phases 0 to 2: the contracts, the server core, and the iOS
 
 | Part | State |
 | --- | --- |
-| Snip service (Rust) | 15 unit tests pass; review, extend and window audio run end to end. Run end to end against Audiobookshelf 2.39.0 with real Whisper (`base.en`, CPU) on synthesized speech, m4b and mp3. |
+| Snip service (Rust) | 22 unit tests pass, including search; review, extend and window audio run end to end. Run end to end against Audiobookshelf 2.39.0 with real Whisper (`base.en`, CPU) on synthesized speech, m4b and mp3. |
 | STT worker (Python) | 6 tests pass; used for the end-to-end runs above. |
 | Contracts | OpenAPI validates; live API responses and real sidecar files validate against the schemas. |
 | iOS core logic (`DipleCore`) | 34 tests pass on Linux, plus 2 live tests against Audiobookshelf and the snip service. |
 | iOS app (`Diple` target: SwiftUI, AVPlayer, lock-screen controls) | Compiles on Xcode 26.6 in CI. **Never run on a device.** |
+| Search, export formats, held-snip queue, note endpointing (`DipleCore`) | Unit tests. Search was not run against a live server from the app. |
+| Export save dialog, spoken notes | Compile only. **Not run.** Saving a folder into Files, the microphone with the phone locked, and Bluetooth hands-free all need the phone. See the checklist below. |
 | Docker images and compose files | **Never built.** No Docker daemon was available. The same code ran directly on the host. |
 | GPU transcription | **Not run.** CPU only. |
 | Steering-wheel buttons, CarPlay, Bluetooth | **Not run.** Needs the phone and the truck. See the checklist below. |
@@ -146,7 +148,10 @@ What it does:
 - Plays books and podcast episodes with background audio and lock-screen controls.
 - Always plays the server's original file, never a transcode, so positions mean the same thing on both sides.
 - Downloads items for offline play. Per show, new episodes can download on their own. A storage limit removes finished items first, then the least recently played; pinned items stay.
-- Review screen for each snip: listen, tap sentences to trim or extend, set an edge from the playhead, transcribe 60 more seconds either way, correct the transcript by editing the quote text, then approve or discard.
+- Review screen for each snip: listen, tap sentences to trim or extend, set an edge from the playhead, transcribe 60 more seconds either way, correct the transcript by editing the quote text, add a note, then approve or discard.
+- Search on the Snips screen, across every snip on the server: quotes, notes, titles, authors and episode titles.
+- Export from the Snips screen, as a folder of Markdown (one file per book or episode, optionally with the audio clips) or as one CSV file. It exports what the screen shows: the tab you are on and your search. **Export and delete** removes the exported snips from the server once the save has succeeded.
+- Optional spoken notes: with the setting on, playback pauses after the chime and the phone listens for a note, turns it into text on the device, and resumes. It stops after two seconds of quiet, or when the snip button is pressed again.
 - Optional folders: with the setting on, sorting by author or series shows one folder per value, with a last "No author" or "No series" folder.
 - Snips on a double press of ▶▶ (configurable), from the lock screen or the in-app button, with a confirmation chime.
 - Queues snips on disk and uploads them when the server is reachable.
@@ -177,6 +182,8 @@ Do these in order the first time the app makes sound. They answer the open CarPl
 3. If double presses register as two skips, raise the double-press window in Settings. If single presses feel sluggish, lower it.
 4. If the car never sends ▶▶ to the app, try ◀◀ as the trigger.
 5. Drive through a dead zone, snip, and confirm it uploads on its own afterwards.
+6. Turn on "Ask for a note after each snip" in Settings and allow the microphone and speech recognition. With the phone locked, snip and speak a note. The note shows on the snip in the Snips tab, and playback resumes on its own. If iOS refuses the microphone while the phone is locked, a banner says so and the snip still uploads, without a note.
+7. Same over CarPlay. The car's microphone takes the note, and the audio returns to the car speakers afterwards.
 
 ### Known limits in this phase
 
@@ -185,6 +192,9 @@ Do these in order the first time the app makes sound. They answer the open CarPl
 - Streaming an MP3 without downloading it can report positions a second or two off. Download MP3 items you plan to snip.
 - Auto-download runs while the app is open and the server is in reach. It is not a background task yet.
 - The review screen needs the server: its audio and transcript are not cached on the phone.
+- Search and export need the server too. Snips still waiting to upload are not exported.
+- Search ignores case for plain ASCII letters only: "ÉCOLE" does not find "école".
+- Spoken notes use the phone's own speech recognition, in the phone's language. A snip waiting for its note is held back from upload until listening ends.
 - `NSAllowsArbitraryLoads` is on so plain-http home servers work.
 
 ## API
@@ -193,7 +203,7 @@ See `contracts/openapi.yaml`. The short version:
 
 ```
 POST   /v1/snips              {source: {abs_item_id, abs_episode_id} | {path}, position_s, id?, capture_s?}
-GET    /v1/snips              ?item=&episode=&status=&reviewed=&limit=&offset=
+GET    /v1/snips              ?item=&episode=&status=&reviewed=&q=&limit=&offset=
 GET    /v1/snips/{id}         full snip, with transcript window
 PATCH  /v1/snips/{id}         {note?, start_s?, end_s?, text?, reviewed?}
 POST   /v1/snips/{id}/extend  {before_s?, after_s?}       re-transcribes a wider window
