@@ -197,6 +197,19 @@ final class ModelTests: XCTestCase {
         XCTAssertEqual(try root.trackURL(track).absoluteString, "https://abs.example/audiobookshelf/api/items/li_b/file/11")
     }
 
+    func testShapeOfAnAnswerLeavesOutItsText() {
+        let json = #"""
+        {"id":"li_e","mediaType":"book","isMissing":false,"libraryFiles":[{"fileType":"audio","metadata":{"ext":".opus"}},{"fileType":"image","metadata":{"ext":".jpg"}}],
+         "media":{"metadata":{"title":"Private Title"},"tracks":[],"audioFiles":[],"numTracks":0,"ebookFile":null}}
+        """#.data(using: .utf8)!
+        let lines = ABSClient.shape(of: json)
+        XCTAssertEqual(lines.count, 3)
+        XCTAssertTrue(lines[0].contains("isMissing: 0") || lines[0].contains("isMissing: false"), lines[0])
+        XCTAssertTrue(lines[1].contains("kinds audio 1, image 1, extensions .jpg .opus"), lines[1])
+        XCTAssertTrue(lines[2].contains("audioFiles: list of 0") && lines[2].contains("numTracks: 0"), lines[2])
+        XCTAssertFalse(lines.joined().contains("Private Title"))
+    }
+
     func testFailedRequestsAreLoggedWithoutTheirQuery() {
         var req = URLRequest(url: URL(string: "http://10.0.0.5:13378/api/items/li_b/cover?token=secret")!)
         req.httpMethod = "GET"

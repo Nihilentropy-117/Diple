@@ -8,7 +8,7 @@ no Diple server: everything happens in the app.
 
 | Part | State |
 | --- | --- |
-| Core logic (`DipleCore`): snapping, cutting, the snip store, search, export formats, carrying over an older build's data | 77 tests pass on Linux, plus 1 live test against Audiobookshelf. |
+| Core logic (`DipleCore`): snapping, cutting, the snip store, search, export formats, carrying over an older build's data | 78 tests pass on Linux, plus 1 live test against Audiobookshelf. |
 | App (`Diple` target: SwiftUI, AVPlayer, lock-screen controls, the screens for all of the above) | Compiles on Xcode 26 in CI. |
 | Making a snip on the phone: cutting the audio out of a book, Apple's on-device recognizers, an OpenAI-compatible server | **Never run.** Needs the phone. The logic around the recognizers is covered by the unit tests. |
 | Snipping an item that is streamed, not downloaded | **Never run.** The audio is cut from Audiobookshelf over the network; whether iOS does that well for every format is not known yet. |

@@ -27,19 +27,68 @@ public struct ABSClient: Sendable {
     }
 
     public func item(id: String) async throws -> ABSItemDetail {
-        let raw = try await http.get(RawItem.self, "/api/items/\(id)", query: [("expanded", "1")])
+        let req = try http.request("GET", "/api/items/\(id)", query: [("expanded", "1")])
+        let (data, _) = try await http.send(req)
+        let raw: RawItem
+        do {
+            raw = try JSONDecoder().decode(RawItem.self, from: data)
+        } catch {
+            AppLog.note("http", "\(HTTP.label(req)) sent something unreadable: \(String(describing: error).prefix(400))")
+            throw APIError.decoding(String(describing: error))
+        }
         let item = ABSItemDetail(raw: raw)
         if !item.isPodcast && item.tracks.isEmpty {
             // Say what did come back, so the reason a book will not play can be read from the log.
-            let tracks = raw.media?.tracks
-            let files = raw.media?.audioFiles
-            AppLog.note(
-                "abs",
-                "book \(id) came back with no playable audio: media \(raw.media == nil ? "missing" : "present"), "
-                    + "tracks \(tracks.map { String($0.count) } ?? "missing") (with an address: \(tracks?.filter { !($0.contentUrl ?? "").isEmpty }.count ?? 0)), "
-                    + "audioFiles \(files.map { String($0.count) } ?? "missing") (with an id: \(files?.filter { !($0.ino ?? "").isEmpty }.count ?? 0))")
+            for line in Self.shape(of: data) {
+                AppLog.note("abs", "book \(id) has no playable audio. \(line)")
+            }
         }
         return item
+    }
+
+    /// What an item's answer holds, without its descriptive text: which fields, how many of each
+    /// list, and the start of the media section. For the log.
+    static func shape(of data: Data) -> [String] {
+        guard let top = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            return ["The answer is \(data.count) bytes and is not a JSON object: \(String(data: data.prefix(300), encoding: .utf8) ?? "unreadable")"]
+        }
+        func brief(_ value: Any?) -> String {
+            switch value {
+            case nil: return "absent"
+            case let list as [Any]: return "list of \(list.count)"
+            case let map as [String: Any]: return "object with \(map.count) fields"
+            case let text as String: return text.count > 40 ? "text of \(text.count)" : "\"\(text)\""
+            case let other?: return "\(other)"
+            }
+        }
+        func fields(_ map: [String: Any], skipping: Set<String> = []) -> String {
+            map.keys.sorted().filter { !skipping.contains($0) }.map { "\($0): \(brief(map[$0]))" }.joined(separator: ", ")
+        }
+        var lines = ["\(data.count) bytes. Item: " + fields(top, skipping: ["media", "libraryFiles"])]
+        if let files = top["libraryFiles"] as? [[String: Any]] {
+            var kinds: [String: Int] = [:]
+            var names: [String] = []
+            for file in files {
+                kinds[file["fileType"] as? String ?? "?", default: 0] += 1
+                if let ext = (file["metadata"] as? [String: Any])?["ext"] as? String { names.append(ext) }
+            }
+            lines.append(
+                "Library files: \(files.count), kinds \(kinds.keys.sorted().map { "\($0) \(kinds[$0] ?? 0)" }.joined(separator: ", ")), "
+                    + "extensions \(Set(names).sorted().joined(separator: " "))")
+        } else {
+            lines.append("Library files: \(brief(top["libraryFiles"]))")
+        }
+        if let media = top["media"] as? [String: Any] {
+            lines.append("Media: " + fields(media, skipping: ["metadata"]))
+            for key in ["tracks", "audioFiles"] {
+                if let first = (media[key] as? [Any])?.first as? [String: Any] {
+                    lines.append("First of \(key): " + fields(first))
+                }
+            }
+        } else {
+            lines.append("Media: \(brief(top["media"]))")
+        }
+        return lines
     }
 
     /// Saved listening position, or nil if the item has never been played.
