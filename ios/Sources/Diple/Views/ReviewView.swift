@@ -100,7 +100,9 @@ struct ReviewView: View {
     private func unavailable(_ detail: SnipDetail) -> some View {
         let busy = detail.isBusy || model.transcribing.contains(snipID)
         return ContentUnavailableView {
-            Label(busy ? "Transcribing" : "Nothing to review", systemImage: busy ? "hourglass" : "exclamationmark.triangle")
+            Label(
+                busy ? "Transcribing" : detail.isFailed ? "Not transcribed yet" : "Nothing to review",
+                systemImage: busy ? "hourglass" : "exclamationmark.triangle")
         } description: {
             Text(
                 busy

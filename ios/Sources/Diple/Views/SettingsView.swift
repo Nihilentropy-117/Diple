@@ -35,8 +35,8 @@ struct SettingsView: View {
     /// The address as the app will use it, so the scheme it chose is never a guess. Plain http
     /// is allowed, for servers at home; beyond the home network it needs saying.
     @ViewBuilder
-    private func resolved(_ url: URL) -> some View {
-        Text("Connects to \(url.absoluteString)").font(.footnote).foregroundStyle(.secondary)
+    private func resolved(_ url: URL, verb: String = "Connects to") -> some View {
+        Text("\(verb) \(url.absoluteString)").font(.footnote).foregroundStyle(.secondary)
         if sendsTokenUnprotected(url) {
             Label(
                 "This address is not encrypted. The API key and everything sent with it can be read on the networks in between. Use an https:// address if the server has one.",
@@ -135,8 +135,8 @@ struct SettingsView: View {
                 TextField("Address, e.g. 10.0.0.5:8000", text: $model.settings.openAIAddress)
                     .serverField()
                 SecureField("API key", text: $model.openAIKey)
-                if let url = normalizeServerURL(model.settings.openAIAddress) {
-                    resolved(url)
+                if let url = OpenAITranscriber.endpoint(model.settings.openAIAddress) {
+                    resolved(url, verb: "Sends audio to")
                 }
                 TextField("Model, e.g. whisper-1", text: $model.settings.openAIModel)
                     .textInputAutocapitalization(.never)

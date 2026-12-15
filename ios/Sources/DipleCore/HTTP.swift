@@ -14,13 +14,22 @@ public enum APIError: Error, Equatable, LocalizedError {
         case .badURL(let u): return "Not a valid server address: \(u)"
         case .http(let status, let message):
             switch status {
-            case 401, 403: return "The server rejected the token (HTTP \(status))."
+            case 401: return "The server rejected the API key (HTTP 401)."
+            // A refusal is not always about the key: a wrong path on the right host answers this way too.
+            case 403: return "The server refused the request (HTTP 403)." + Self.said(message)
             case 404: return "Not found on the server."
             default: return message.isEmpty ? "Server error (HTTP \(status))." : "HTTP \(status): \(message)"
             }
         case .transport(let m): return "Could not reach the server: \(m)"
         case .decoding(let m): return "Unexpected response from the server: \(m)"
         }
+    }
+
+    /// What the server said, when it is short and meant for reading. A web page is neither.
+    private static func said(_ message: String) -> String {
+        let text = message.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty, text.count <= 160, !text.contains("<") else { return "" }
+        return " It said: \(text)"
     }
 
     /// True when the same request could succeed later with nothing changed: offline, a server

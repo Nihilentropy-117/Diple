@@ -395,6 +395,31 @@ final class NetworkSafetyTests: XCTestCase {
         XCTAssertFalse(open("https://abs.example.net"), "https is protected wherever it goes")
     }
 
+    func testSpeechToTextAddressesAndRefusals() throws {
+        // The API of some services is not at /v1 on the name people know them by.
+        XCTAssertEqual(OpenAITranscriber.endpoint("https://openrouter.ai")?.absoluteString, "https://openrouter.ai/api/v1/audio/transcriptions")
+        XCTAssertEqual(OpenAITranscriber.endpoint("openrouter.ai/")?.absoluteString, "https://openrouter.ai/api/v1/audio/transcriptions")
+        XCTAssertEqual(OpenAITranscriber.endpoint("api.groq.com")?.absoluteString, "https://api.groq.com/openai/v1/audio/transcriptions")
+        XCTAssertEqual(OpenAITranscriber.endpoint("https://openrouter.ai/api/v1")?.absoluteString, "https://openrouter.ai/api/v1/audio/transcriptions")
+        XCTAssertEqual(OpenAITranscriber.endpoint("api.openai.com")?.absoluteString, "https://api.openai.com/v1/audio/transcriptions")
+        XCTAssertEqual(OpenAITranscriber.endpoint("10.0.0.5:8000")?.absoluteString, "http://10.0.0.5:8000/v1/audio/transcriptions")
+
+        let endpoint = try XCTUnwrap(URL(string: "https://example.net/v1/audio/transcriptions"))
+        func told(_ status: Int, _ message: String = "") -> String {
+            (OpenAITranscriber.explained(.http(status: status, message: message), endpoint: endpoint, model: "m") as? LocalizedError)?
+                .errorDescription ?? ""
+        }
+        XCTAssertTrue(told(403).contains("The audio was sent to https://example.net/v1/audio/transcriptions"), told(403))
+        XCTAssertFalse(told(403, "<html>Forbidden</html>").contains("<html>"), "a web page is not quoted")
+        XCTAssertTrue(told(404).contains("HTTP 404"))
+        XCTAssertTrue(told(401).contains("rejected the API key"))
+        XCTAssertTrue(told(400, "response_format not supported").hasSuffix("It said: response_format not supported"))
+        XCTAssertEqual(told(503), APIError.http(status: 503, message: "").errorDescription, "a server that is down is left as it is")
+
+        XCTAssertEqual(APIError.http(status: 403, message: "No access to this library").errorDescription, "The server refused the request (HTTP 403). It said: No access to this library")
+        XCTAssertEqual(APIError.http(status: 401, message: "x").errorDescription, "The server rejected the API key (HTTP 401).")
+    }
+
     func testOnlyPassingFailuresAreRetried() {
         XCTAssertTrue(APIError.transport("offline").isRetryable)
         XCTAssertTrue(APIError.http(status: 503, message: "").isRetryable)

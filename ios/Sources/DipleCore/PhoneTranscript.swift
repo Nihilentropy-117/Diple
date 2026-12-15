@@ -84,13 +84,28 @@ public struct OpenAITranscriber: Sendable {
     let http: HTTP
     let model: String
 
-    /// Where the audio goes for a typed address. A bare host and port gets `/v1/audio/transcriptions`;
-    /// an address that already has a path (`https://api.openai.com/v1`) gets `/audio/transcriptions`.
+    public struct Failure: Error, LocalizedError, Equatable {
+        public let message: String
+        public var errorDescription: String? { message }
+    }
+
+    /// Services whose API does not sit at `/v1` on the name people know them by.
+    static let knownBases: [String: String] = [
+        "openrouter.ai": "/api/v1",
+        "api.groq.com": "/openai/v1",
+    ]
+
+    /// Where the audio goes for a typed address. A bare host and port gets `/v1/audio/transcriptions`,
+    /// or the service's own base for the few that keep their API elsewhere (`openrouter.ai` is at
+    /// `/api/v1`). An address that already has a path (`https://api.openai.com/v1`) gets
+    /// `/audio/transcriptions`.
     public static func endpoint(_ address: String) -> URL? {
         guard let base = normalizeServerURL(address) else { return nil }
         let suffix = "/audio/transcriptions"
         if base.path.hasSuffix(suffix) { return base }
-        let path = base.path.isEmpty || base.path == "/" ? "/v1" + suffix : suffix
+        let bare = base.path.isEmpty || base.path == "/"
+        let host = (base.host ?? "").lowercased()
+        let path = bare ? (knownBases[host] ?? knownBases[String(host.dropFirst(host.hasPrefix("www.") ? 4 : 0))] ?? "/v1") + suffix : suffix
         return URL(string: base.absoluteString + path)
     }
 
@@ -130,8 +145,35 @@ public struct OpenAITranscriber: Sendable {
         }
         req.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
         req.httpBody = Self.multipart(fields: fields, file: audio, fileName: fileName, mime: mime, boundary: boundary)
-        let (data, _) = try await http.send(req)
+        let data: Data
+        do {
+            (data, _) = try await http.send(req)
+        } catch let error as APIError {
+            throw Self.explained(error, endpoint: http.base, model: model)
+        }
         return try Self.parse(data, model: model)
+    }
+
+    /// A refusal from the server, with what to check. These answers usually mean the address
+    /// or the model is off, and the bare status code does not say which.
+    static func explained(_ error: APIError, endpoint: URL, model: String) -> Error {
+        guard case .http(let status, let message) = error else { return error }
+        let said = message.trimmingCharacters(in: .whitespacesAndNewlines)
+        let quoted = said.isEmpty || said.count > 160 || said.contains("<") ? "" : " It said: \(said)"
+        switch status {
+        case 401:
+            return Failure(message: "the speech-to-text server rejected the API key (HTTP 401). Check the key in Settings.\(quoted)")
+        case 403, 404, 405:
+            return Failure(
+                message: "the speech-to-text server turned the request down (HTTP \(status)). The audio was sent to \(endpoint.absoluteString); "
+                    + "check that this is the service's transcription address, and that the key may use it.\(quoted)")
+        case 400, 422:
+            return Failure(
+                message: "the speech-to-text server could not use the request (HTTP \(status)). Model \(model) may not exist there, "
+                    + "or may not give a time for each word, which snips need.\(quoted)")
+        default:
+            return error
+        }
     }
 
     // What providers actually send: any field may be missing or null.

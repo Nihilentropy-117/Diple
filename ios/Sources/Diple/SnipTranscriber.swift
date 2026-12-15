@@ -120,6 +120,10 @@ enum SnipTranscriber {
     /// An error with the detail that tells one cause from another.
     static func describe(_ error: Error) -> String {
         if let failure = error as? Failure { return failure.message }
+        // An error of the app's own already says what happened; a domain and code add nothing.
+        if error is APIError || error is OpenAITranscriber.Failure || error is SnipStore.Failure || error is CancellationError {
+            return (error as? LocalizedError)?.errorDescription ?? "it was stopped"
+        }
         let ns = error as NSError
         var text = ns.localizedDescription
         if let why = ns.localizedFailureReason, !why.isEmpty, !text.contains(why) {
