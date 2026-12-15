@@ -12,14 +12,14 @@ This repo holds build phases 0 to 2: the contracts, the server core, and the iOS
 | Snip service (Rust) | 32 unit tests pass, including search; review, extend and window audio run end to end. Run end to end against Audiobookshelf 2.39.0 with real Whisper (`base.en`, CPU) on synthesized speech, m4b and mp3. |
 | STT worker (Python) | 8 tests pass; used for the end-to-end runs above. |
 | Contracts | OpenAPI validates; live API responses and real sidecar files validate against the schemas. |
-| iOS core logic (`DipleCore`) | 68 tests pass on Linux, plus 2 live tests against Audiobookshelf and the snip service. |
+| iOS core logic (`DipleCore`) | 82 tests pass on Linux, plus 2 live tests against Audiobookshelf and the snip service. |
 | iOS app (`Diple` target: SwiftUI, AVPlayer, lock-screen controls) | Compiles on Xcode 26.6 in CI. **Never run on a device.** |
 | Search, export formats, held-snip queue, note endpointing (`DipleCore`) | Covered by the unit tests above. Search was not run against a live server from the app. |
 | Offline snip copy, queued edits, the phone's version of the server's transcript correction (`DipleCore`) | Covered by the unit tests above. Never run against a live server. |
 | Offline Snips list, review and export; sync with the server (app screens) | **Not compiled yet, never run.** Needs a `[build]` commit on `main`, then the phone. |
 | Search bar, export sheet, note box, spoken notes (app screens) | **Not compiled yet, never run.** The next `[build]` commit on `main` compiles them. Saving a folder into Files, the microphone with the phone locked, and Bluetooth hands-free all need the phone. See the checklist below. |
 | Docker images and compose files | **Never built.** No Docker daemon was available. The same code ran directly on the host. |
-| Transcribing from the phone: Apple's on-device recognizers, an OpenAI-compatible server, the Settings menu | Core logic has unit tests, which run on Linux in CI. The server's handling of a phone-made transcript has 3 unit tests and ran end to end with hand-written words on an MP3, with no STT worker running. The recognizers themselves **were never run**: they need the phone. |
+| Transcribing from the phone: Apple's on-device recognizers, an OpenAI-compatible server, the Settings menu | Core logic is covered by the unit tests above. The server's handling of a phone-made transcript has 3 unit tests and ran end to end with hand-written words on an MP3, with no STT worker running. The recognizers themselves **were never run**: they need the phone. |
 | GPU transcription | **Not run.** CPU only. |
 | Steering-wheel buttons, CarPlay, Bluetooth | **Not run.** Needs the phone and the truck. See the checklist below. |
 
