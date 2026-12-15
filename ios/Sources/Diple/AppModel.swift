@@ -42,8 +42,15 @@ final class AppModel: ObservableObject {
     let downloads = Downloads()
     let dictation = NoteDictation()
 
+    /// Ids of snips with edits made on this phone that the server has not taken yet.
+    @Published private(set) var unsyncedSnips: Set<String> = []
+
     private let queue: SnipQueue
     private let store: LibraryStore
+    /// The server's snips as last seen, and the edits waiting to go back.
+    private let snipStore: SnipStore
+    private var syncingSnips = false
+    private var lastSnipSync: Date?
     private var positions: [String: LocalPosition]
     /// Item id to when this phone last played it; drives the "recently played" sorts.
     @Published private(set) var lastPlayed: [String: Date]
@@ -69,6 +76,7 @@ final class AppModel: ObservableObject {
         let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
         queue = SnipQueue(file: support.appendingPathComponent("snip-queue.json"))
         store = LibraryStore(directory: support.appendingPathComponent("Library", isDirectory: true))
+        snipStore = SnipStore(directory: support.appendingPathComponent("Snips", isDirectory: true))
         library = store.loadSnapshot()
 
         player.settings = settings
@@ -117,6 +125,7 @@ final class AppModel: ObservableObject {
 
     private func becameReachable() async {
         await flush()
+        await syncSnips(force: true)
         if offline {
             await refreshLibrary()
         }
@@ -125,6 +134,7 @@ final class AppModel: ObservableObject {
     /// Called when the app comes to the foreground.
     func becameActive() async {
         await flush()
+        await syncSnips(force: true)
         await refreshLibrary()
     }
 
@@ -298,8 +308,8 @@ final class AppModel: ObservableObject {
                     itemID: info.itemID, episodeID: info.episodeID, currentTime: position, duration: info.duration)
             }
         }
-        // Playback ticks double as retry ticks for queued snips.
-        if !pending.isEmpty {
+        // Playback ticks double as retry ticks for queued snips and queued edits.
+        if !pending.isEmpty || !unsyncedSnips.isEmpty {
             Task { await flush() }
         }
     }
@@ -349,10 +359,208 @@ final class AppModel: ObservableObject {
             pending = await queue.pending
             return
         }
-        await queue.flush { request in
+        let delivered = await queue.flush { request in
             _ = try await diple.createSnip(request)
         }
         pending = await queue.pending
+        await pushSnipEdits()
+        if delivered > 0 { lastSnipSync = nil }  // the server has new snips to fetch
+    }
+
+    // MARK: Snip sync
+    //
+    // The server is the one copy every client shares. The phone keeps its own copy of that, so
+    // snips made anywhere can be read, reviewed and exported here with no server, and sends the
+    // edits made meanwhile back in order.
+
+    struct SnipLists {
+        var toReview: [SnipSummary] = []
+        var saved: [SnipSummary] = []
+        /// Set when the lists come from the phone's copy: when that copy was fetched.
+        var offlineSince: Date?
+    }
+
+    /// The snip store, pointed at the current server.
+    private func snips(for diple: DipleClient) async -> SnipStore {
+        await snipStore.use(server: diple.baseURL.absoluteString)
+        return snipStore
+    }
+
+    /// Send edits made while the server was out of reach.
+    private func pushSnipEdits() async {
+        guard let diple else { return }
+        let store = await snips(for: diple)
+        guard await !store.pendingEdits.isEmpty else {
+            if !unsyncedSnips.isEmpty { unsyncedSnips = [] }
+            return
+        }
+        let result = await store.flush(
+            update: { id, change in try await diple.update(id: id, change) },
+            delete: { id in try await diple.delete(id: id) })
+        unsyncedSnips = await store.unsynced
+        if let reason = result.rejected.last {
+            show("The server refused a change made offline: \(reason)")
+        }
+    }
+
+    /// Bring the phone's copy level with the server: push waiting edits, then fetch every snip,
+    /// the transcript of each one that changed, and the audio for the ones still to review.
+    /// Without `force` it does nothing when it last ran under a minute ago.
+    func syncSnips(force: Bool = false) async {
+        guard let diple, !syncingSnips else { return }
+        if !force, let last = lastSnipSync, Date().timeIntervalSince(last) < 60 { return }
+        syncingSnips = true
+        defer { syncingSnips = false }
+        let store = await snips(for: diple)
+        await pushSnipEdits()
+        guard let all = try? await diple.all() else { return }
+        await store.replaceList(all)
+        lastSnipSync = Date()
+        for row in all where row.isReady {
+            if await store.needsDetail(row) {
+                do {
+                    await store.save(try await diple.snip(id: row.id))
+                } catch let error as APIError where error.isUnreachable {
+                    return
+                } catch {
+                    continue
+                }
+            }
+            if !row.isReviewed, let kept = await store.detail(id: row.id) {
+                await keepAudio(for: kept, from: diple)
+            }
+        }
+    }
+
+    private func keepAudio(for snip: SnipDetail, from diple: DipleClient) async {
+        guard snip.window != nil, await snipStore.audio(for: snip) == nil else { return }
+        if let data = try? await diple.windowAudio(id: snip.id) {
+            await snipStore.saveAudio(data, for: snip)
+        }
+    }
+
+    /// Every snip in one tab, for export: from the server, or the phone's copy without it.
+    func allSnips(reviewed: Bool, query: String) async throws -> [SnipSummary] {
+        guard let diple else { throw APIError.transport("the Diple server isn't set up") }
+        let store = await snips(for: diple)
+        await pushSnipEdits()
+        if unsyncedSnips.isEmpty {
+            do {
+                return try await diple.all(reviewed: reviewed, query: query)
+            } catch let error as APIError where error.isUnreachable {
+                guard await store.savedAt != nil else { throw error }
+            }
+        }
+        return await store.summaries(reviewed: reviewed, query: query)
+    }
+
+    /// Both tabs of the Snips screen. Falls back to the phone's copy when the server is out of
+    /// reach, and uses it too while edits are still waiting, so those edits stay visible.
+    func snipLists(query: String) async throws -> SnipLists {
+        guard let diple else { return SnipLists() }
+        let store = await snips(for: diple)
+        await pushSnipEdits()
+        if unsyncedSnips.isEmpty {
+            do {
+                async let open = diple.recent(limit: 200, reviewed: false, query: query)
+                async let kept = diple.recent(limit: 200, reviewed: true, query: query)
+                let lists = SnipLists(toReview: try await open, saved: try await kept)
+                Task { await syncSnips() }
+                return lists
+            } catch let error as APIError where error.isUnreachable {
+                guard await store.savedAt != nil else { throw error }
+            }
+        } else {
+            Task { await syncSnips() }
+        }
+        return SnipLists(
+            toReview: await store.summaries(reviewed: false, query: query),
+            saved: await store.summaries(reviewed: true, query: query),
+            offlineSince: await store.savedAt)
+    }
+
+    /// A book's snips, from the server or the phone's copy.
+    func snips(itemID: String) async -> [SnipSummary] {
+        guard let diple else { return [] }
+        let store = await snips(for: diple)
+        if unsyncedSnips.isEmpty, let list = try? await diple.snips(itemID: itemID, episodeID: nil) {
+            return list
+        }
+        return await store.summaries(itemID: itemID)
+    }
+
+    /// One snip for the review screen. `offline` is true when it is the phone's copy.
+    func snipDetail(id: String) async throws -> (snip: SnipDetail, offline: Bool) {
+        guard let diple else { throw APIError.transport("the Diple server isn't set up") }
+        let store = await snips(for: diple)
+        await pushSnipEdits()
+        do {
+            let fresh = try await diple.snip(id: id)
+            await store.save(fresh)
+            // Edits still waiting are shown on top of what the server has.
+            if unsyncedSnips.contains(id), let merged = await store.detail(id: id) {
+                return (merged, true)
+            }
+            return (fresh, false)
+        } catch let error as APIError where error.isUnreachable {
+            guard let kept = await store.detail(id: id) else { throw error }
+            return (kept, true)
+        }
+    }
+
+    /// Keep a snip the server just sent, e.g. after its transcript was widened.
+    func keepSnip(_ snip: SnipDetail) async {
+        guard let diple else { return }
+        await snips(for: diple).save(snip)
+    }
+
+    /// Where the review screen's audio plays from: the phone's copy when there is one. Otherwise
+    /// the server, and a copy is fetched for next time.
+    func snipAudioURL(_ snip: SnipDetail) async -> URL? {
+        guard snip.window != nil else { return nil }
+        if let local = await snipStore.audio(for: snip) { return local }
+        guard let diple else { return nil }
+        Task { await keepAudio(for: snip, from: diple) }
+        return diple.windowAudioURL(id: snip.id)
+    }
+
+    /// Change a snip. With no server the change is applied to the phone's copy and queued;
+    /// `offline` says so. Errors are the server refusing the change.
+    func updateSnip(id: String, _ change: SnipUpdate) async throws -> (snip: SnipDetail, offline: Bool) {
+        guard let diple else { throw APIError.transport("the Diple server isn't set up") }
+        let store = await snips(for: diple)
+        // Edits apply in order: anything already waiting for this snip must go first.
+        await pushSnipEdits()
+        if !unsyncedSnips.contains(id) {
+            do {
+                let fresh = try await diple.update(id: id, change)
+                await store.save(fresh)
+                return (fresh, false)
+            } catch let error as APIError where error.isUnreachable {
+                guard await store.detail(id: id) != nil else { throw error }
+            }
+        }
+        await store.enqueue(SnipEdit(snipID: id, update: change))
+        unsyncedSnips = await store.unsynced
+        guard let local = await store.detail(id: id) else {
+            throw APIError.transport("this snip isn't saved on the phone")
+        }
+        return (local, true)
+    }
+
+    /// Discard a snip, now or as soon as the server is back.
+    func deleteSnip(id: String) async throws {
+        guard let diple else { throw APIError.transport("the Diple server isn't set up") }
+        let store = await snips(for: diple)
+        do {
+            try await diple.delete(id: id)
+            await store.forget(id: id)
+        } catch APIError.http(status: 404, message: _) {
+            await store.forget(id: id)
+        } catch let error as APIError where error.isUnreachable {
+            await store.enqueue(SnipEdit(snipID: id, update: nil))
+        }
+        unsyncedSnips = await store.unsynced
     }
 
     func discard(_ snip: PendingSnip) async {

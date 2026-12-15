@@ -351,6 +351,13 @@ public struct SnipRequest: Codable, Equatable, Sendable {
             case absEpisodeID = "abs_episode_id"
         }
 
+        // The server also makes snips from a bare file path; those carry no item id.
+        public init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            absItemID = try c.decodeIfPresent(String.self, forKey: .absItemID) ?? ""
+            absEpisodeID = try c.decodeIfPresent(String.self, forKey: .absEpisodeID)
+        }
+
         public init(absItemID: String, absEpisodeID: String?) {
             self.absItemID = absItemID
             self.absEpisodeID = absEpisodeID
@@ -392,8 +399,8 @@ public struct SnipRequest: Codable, Equatable, Sendable {
 }
 
 /// A snip as the server reports it. Mirrors the parts of `Snip` the app shows.
-public struct SnipSummary: Decodable, Identifiable, Equatable, Sendable {
-    public struct Media: Decodable, Equatable, Sendable {
+public struct SnipSummary: Codable, Identifiable, Equatable, Sendable {
+    public struct Media: Codable, Equatable, Sendable {
         public let title: String?
         public let author: String?
         public let episodeTitle: String?
@@ -405,7 +412,7 @@ public struct SnipSummary: Decodable, Identifiable, Equatable, Sendable {
     }
 
     /// The part of the server's file record the app needs.
-    public struct File: Decodable, Equatable, Sendable {
+    public struct File: Codable, Equatable, Sendable {
         /// Where the snip's audio file starts on the item's timeline. 0 for single-file items.
         public let trackStartS: Double?
 
@@ -415,27 +422,32 @@ public struct SnipSummary: Decodable, Identifiable, Equatable, Sendable {
     }
 
     public let id: String
-    public let status: String
-    public let error: String?
-    public let text: String?
-    public let note: String?
+    public var status: String
+    public var error: String?
+    public var text: String?
+    public var note: String?
     public let media: Media?
     public let positionS: Double
-    public let startS: Double?
-    public let endS: Double?
-    public let reviewedAt: String?
-    public let textEdited: Bool?
+    public var startS: Double?
+    public var endS: Double?
+    public var reviewedAt: String?
+    public var textEdited: Bool?
     public let createdAt: String?
+    /// Changes whenever the server saves the snip, from any client.
+    public var updatedAt: String?
     public let file: File?
+    /// Which Audiobookshelf item the snip came from. Lets the phone list a book's snips with no server.
+    public let source: SnipRequest.Source?
 
     enum CodingKeys: String, CodingKey {
-        case id, status, error, text, note, media, file
+        case id, status, error, text, note, media, file, source
         case positionS = "position_s"
         case startS = "start_s"
         case endS = "end_s"
         case reviewedAt = "reviewed_at"
         case textEdited = "text_edited"
         case createdAt = "created_at"
+        case updatedAt = "updated_at"
     }
 
     public var isReviewed: Bool { reviewedAt != nil }
@@ -479,11 +491,11 @@ public struct TranscriptWord: Codable, Equatable, Sendable {
 }
 
 /// A snip with everything the review screen needs.
-public struct SnipDetail: Decodable, Identifiable, Equatable, Sendable {
-    public struct Window: Decodable, Equatable, Sendable {
+public struct SnipDetail: Codable, Identifiable, Equatable, Sendable {
+    public struct Window: Codable, Equatable, Sendable {
         public let startS: Double
         public let endS: Double
-        public let words: [TranscriptWord]
+        public var words: [TranscriptWord]
 
         enum CodingKeys: String, CodingKey {
             case words
@@ -492,7 +504,7 @@ public struct SnipDetail: Decodable, Identifiable, Equatable, Sendable {
         }
     }
 
-    public struct File: Decodable, Equatable, Sendable {
+    public struct File: Codable, Equatable, Sendable {
         public let durationS: Double
         public let offsetS: Double
 
@@ -505,15 +517,16 @@ public struct SnipDetail: Decodable, Identifiable, Equatable, Sendable {
     public let id: String
     public let status: String
     public let error: String?
-    public let text: String?
-    public let note: String?
+    public var text: String?
+    public var note: String?
     public let media: SnipSummary.Media?
-    public let startS: Double?
-    public let endS: Double?
-    public let window: Window?
+    public var startS: Double?
+    public var endS: Double?
+    public var window: Window?
     public let file: File?
-    public let reviewedAt: String?
-    public let textEdited: Bool?
+    public var reviewedAt: String?
+    public var textEdited: Bool?
+    public let updatedAt: String?
 
     enum CodingKeys: String, CodingKey {
         case id, status, error, text, note, media, window, file
@@ -521,6 +534,7 @@ public struct SnipDetail: Decodable, Identifiable, Equatable, Sendable {
         case endS = "end_s"
         case reviewedAt = "reviewed_at"
         case textEdited = "text_edited"
+        case updatedAt = "updated_at"
     }
 
     public var isReady: Bool { status == "ready" }
@@ -528,7 +542,7 @@ public struct SnipDetail: Decodable, Identifiable, Equatable, Sendable {
 }
 
 /// Changes sent when a snip is reviewed. nil fields are left as they are.
-public struct SnipUpdate: Encodable, Equatable, Sendable {
+public struct SnipUpdate: Codable, Equatable, Sendable {
     public var startS: Double?
     public var endS: Double?
     public var text: String?

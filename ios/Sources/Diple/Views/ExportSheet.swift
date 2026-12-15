@@ -63,14 +63,15 @@ final class ExportJob: ObservableObject {
         }
     }
 
-    func load(_ diple: DipleClient?, saved: Bool, query: String) async {
-        guard let diple else {
+    func load(_ model: AppModel, saved: Bool, query: String) async {
+        guard model.diple != nil else {
             phase = .failed("Add your Diple server in Settings.")
             return
         }
         phase = .loading
         do {
-            let all = try await diple.all(reviewed: saved, query: query)
+            // From the server, or from the phone's copy of it when the server is out of reach.
+            let all = try await model.allSnips(reviewed: saved, query: query)
             let ready = all.filter(\.isReady)
             leftOut = all.count - ready.count
             snips = SnipExport.groups(ready).flatMap(\.snips)
@@ -154,7 +155,7 @@ final class ExportJob: ObservableObject {
     }
 
     /// The save dialog finished. Deleting happens only here, after a successful save.
-    func saved(_ result: Result<URL, Error>, mode: ExportMode, diple: DipleClient?) async {
+    func saved(_ result: Result<URL, Error>, mode: ExportMode, model: AppModel) async {
         guard phase == .saving else { return }
         cleanUp()
         let count = "\(snips.count) snip\(snips.count == 1 ? "" : "s")"
@@ -166,25 +167,23 @@ final class ExportJob: ObservableObject {
                 phase = .finished("Exported \(count).")
                 return
             }
-            guard let diple else {
-                phase = .finished("Exported \(count). Nothing was deleted: the server isn't set up.")
-                return
-            }
             var failures = 0
             var reason = ""
             // One at a time: each delete rewrites a file beside the audio on the server.
+            // With no server the deletes are queued on the phone and sent when it is back.
             for (i, snip) in snips.enumerated() {
                 phase = .working("Deleting \(i + 1) of \(snips.count)")
                 do {
-                    try await diple.delete(id: snip.id)
-                } catch APIError.http(status: 404, message: _) {
-                    // Already gone, which is what was wanted.
+                    try await model.deleteSnip(id: snip.id)
                 } catch {
                     failures += 1
                     reason = error.localizedDescription
                 }
             }
-            if failures == 0 {
+            let queued = snips.filter { model.unsyncedSnips.contains($0.id) }.count
+            if failures == 0 && queued > 0 {
+                phase = .finished("Exported \(count). The server is out of reach, so they are deleted from it when it is back.")
+            } else if failures == 0 {
                 phase = .finished("Exported and deleted \(count).")
             } else {
                 phase = .finished(
@@ -249,14 +248,14 @@ struct ExportSheet: View {
             }
         }
         .interactiveDismissDisabled(job.isBusy)
-        .task { await job.load(model.diple, saved: saved, query: query) }
+        .task { await job.load(model, saved: saved, query: query) }
         .fileExporter(
             isPresented: $showExporter,
             document: job.document,
             contentTypes: [job.contentType],
             defaultFilename: job.fileName,
             onCompletion: { result in
-                Task { await job.saved(result, mode: mode, diple: model.diple) }
+                Task { await job.saved(result, mode: mode, model: model) }
             },
             onCancellation: {
                 job.cancelled()
@@ -322,7 +321,7 @@ struct ExportSheet: View {
                 Text(message).foregroundStyle(.orange)
                 if job.snips.isEmpty {
                     Button("Try again") {
-                        Task { await job.load(model.diple, saved: saved, query: query) }
+                        Task { await job.load(model, saved: saved, query: query) }
                     }
                 } else {
                     startButton

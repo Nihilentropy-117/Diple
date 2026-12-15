@@ -10,6 +10,8 @@ struct SnipsView: View {
     @State private var toReview: [SnipSummary] = []
     @State private var saved: [SnipSummary] = []
     @State private var errorText: String?
+    /// Set while the lists come from the phone's copy: when that copy was fetched.
+    @State private var offlineSince: Date?
     @State private var loaded = false
     @State private var query = ""
     @State private var searchTask: Task<Void, Never>?
@@ -78,7 +80,10 @@ struct SnipsView: View {
         }
         .sheet(item: $exportMode) { mode in
             ExportSheet(mode: mode, saved: showSaved, query: search) {
-                Task { await load() }
+                Task {
+                    await model.syncSnips(force: true)
+                    await load()
+                }
             }
             .environmentObject(model)
             .themed(Theme.named(model.settings.theme))
@@ -86,6 +91,7 @@ struct SnipsView: View {
         .onAppear { Task { await load() } }
         .refreshable {
             await model.flush()
+            await model.syncSnips(force: true)
             await load()
         }
     }
@@ -126,6 +132,16 @@ struct SnipsView: View {
             }
         }
 
+        if let offlineSince {
+            Section {
+                Label(
+                    "Offline. Showing snips as of \(offlineSince.formatted(date: .abbreviated, time: .shortened)). Changes sync when the server is back.",
+                    systemImage: "wifi.slash"
+                )
+                .font(.footnote).foregroundStyle(.secondary)
+            }
+        }
+
         Section {
             if model.diple == nil {
                 Text("Add your Diple server in Settings.").foregroundStyle(.secondary)
@@ -141,7 +157,7 @@ struct SnipsView: View {
                     NavigationLink {
                         ReviewView(snipID: snip.id)
                     } label: {
-                        SnipRow(snip: snip, showSource: true)
+                        SnipRow(snip: snip, showSource: true, unsynced: model.unsyncedSnips.contains(snip.id))
                     }
                     .swipeActions {
                         Button("Discard", role: .destructive) {
@@ -154,15 +170,13 @@ struct SnipsView: View {
     }
 
     private func load() async {
-        guard let diple = model.diple else { return }
+        guard model.diple != nil else { return }
         let asked = search
         do {
-            async let open = diple.recent(limit: 200, reviewed: false, query: asked)
-            async let kept = diple.recent(limit: 200, reviewed: true, query: asked)
-            let (review, keep) = try await (open, kept)
+            let lists = try await model.snipLists(query: asked)
             // A slower answer to an older search must not replace a newer one.
             guard asked == search else { return }
-            (toReview, saved) = (review, keep)
+            (toReview, saved, offlineSince) = (lists.toReview, lists.saved, lists.offlineSince)
             errorText = nil
         } catch {
             guard asked == search else { return }
@@ -172,9 +186,8 @@ struct SnipsView: View {
     }
 
     private func discard(_ snip: SnipSummary) async {
-        guard let diple = model.diple else { return }
         do {
-            try await diple.delete(id: snip.id)
+            try await model.deleteSnip(id: snip.id)
             toReview.removeAll { $0.id == snip.id }
             saved.removeAll { $0.id == snip.id }
         } catch {
@@ -186,6 +199,8 @@ struct SnipsView: View {
 struct SnipRow: View {
     let snip: SnipSummary
     let showSource: Bool
+    /// True when this phone holds changes to the snip that the server has not taken yet.
+    var unsynced = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
@@ -212,6 +227,7 @@ struct SnipRow: View {
         parts.append(formatTime(snip.itemStartS))
         if snip.textEdited == true { parts.append("Edited") }
         if let note = snip.note, !note.isEmpty { parts.append(note) }
+        if unsynced { parts.append("Waiting to sync") }
         return parts.joined(separator: " · ")
     }
 }

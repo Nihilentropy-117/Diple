@@ -24,6 +24,8 @@ struct ReviewView: View {
     @State private var noteTouched = false
     @State private var working: String?
     @State private var errorText: String?
+    /// True when the screen shows the phone's copy: the server is out of reach or has edits to catch up on.
+    @State private var offline = false
     @State private var confirmExtend: ExtendSide?
     @State private var confirmDiscard = false
     @FocusState private var editing: Bool
@@ -112,6 +114,13 @@ struct ReviewView: View {
                 }
                 if let errorText {
                     Text(errorText).font(.footnote).foregroundStyle(.orange)
+                }
+                if offline {
+                    Label(
+                        "Offline. Changes are kept on this phone and sent when the server is back. Transcribing more needs the server.",
+                        systemImage: "wifi.slash"
+                    )
+                    .font(.footnote).foregroundStyle(.secondary)
                 }
 
                 extendButton(.before, enabled: window.startS > 0.5)
@@ -245,7 +254,7 @@ struct ReviewView: View {
             .frame(maxWidth: .infinity)
         }
         .buttonStyle(.bordered)
-        .disabled(!enabled || working != nil)
+        .disabled(!enabled || working != nil || offline)
     }
 
     private func controls(_ window: SnipDetail.Window) -> some View {
@@ -282,7 +291,9 @@ struct ReviewView: View {
             .buttonStyle(.bordered)
             .font(.footnote)
             if audio.failed {
-                Text("The audio for this stretch couldn't be loaded. The server may be out of reach.")
+                Text(offline
+                    ? "The audio for this snip isn't saved on this phone."
+                    : "The audio for this stretch couldn't be loaded. The server may be out of reach.")
                     .font(.caption).foregroundStyle(.orange)
             }
         }
@@ -304,11 +315,12 @@ struct ReviewView: View {
     /// written to the server's transcript, so the move starts from corrected words.
     private func commitTextIfNeeded() async -> Bool {
         guard textTouched else { return true }
-        guard let diple = model.diple else { return false }
         working = "Saving your corrections…"
         defer { working = nil }
         do {
-            apply(try await diple.update(id: snipID, pendingUpdate(reviewed: nil)))
+            let result = try await model.updateSnip(id: snipID, pendingUpdate(reviewed: nil))
+            apply(result.snip)
+            offline = result.offline
             errorText = nil
             return true
         } catch {
@@ -367,19 +379,24 @@ struct ReviewView: View {
         if !noteTouched {
             note = fresh.note ?? ""
         }
-        if let url = model.diple?.windowAudioURL(id: fresh.id), fresh.window != nil {
-            audio.load(url)
+        Task {
+            // The phone's copy of the audio when there is one, the server's otherwise.
+            if let url = await model.snipAudioURL(fresh), detail?.window == fresh.window {
+                audio.load(url)
+            }
         }
     }
 
     private func load() async {
-        guard let diple = model.diple else {
+        guard model.diple != nil else {
             errorText = "Add your Diple server in Settings."
             return
         }
         mainPlayer.pause()
         do {
-            apply(try await diple.snip(id: snipID))
+            let result = try await model.snipDetail(id: snipID)
+            apply(result.snip)
+            offline = result.offline
             errorText = nil
         } catch {
             errorText = error.localizedDescription
@@ -398,11 +415,11 @@ struct ReviewView: View {
     }
 
     private func save() async {
-        guard let diple = model.diple else { return }
-        working = boundsChanged ? "Cutting the new clip…" : "Saving…"
+        working = boundsChanged && !offline ? "Cutting the new clip…" : "Saving…"
         defer { working = nil }
         do {
-            _ = try await diple.update(id: snipID, pendingUpdate(reviewed: true))
+            let result = try await model.updateSnip(id: snipID, pendingUpdate(reviewed: true))
+            if result.offline { model.show("Saved on this phone. It syncs when the server is back.") }
             dismiss()
         } catch {
             errorText = error.localizedDescription
@@ -417,7 +434,11 @@ struct ReviewView: View {
         do {
             // Keep any moved edges: they are saved first, then the wider transcript is built around them.
             if boundsChanged {
-                _ = try await diple.update(id: snipID, SnipUpdate(startS: start, endS: end))
+                guard try await !model.updateSnip(id: snipID, SnipUpdate(startS: start, endS: end)).offline else {
+                    offline = true
+                    errorText = "Transcribing more needs the server, and it is out of reach."
+                    return
+                }
             }
             try await diple.extend(id: snipID, before: side == .before ? 60 : 0, after: side == .after ? 60 : 0)
             audio.reset()
@@ -425,6 +446,7 @@ struct ReviewView: View {
                 try await Task.sleep(nanoseconds: 1_000_000_000)
                 let fresh = try await diple.snip(id: snipID)
                 if !fresh.isBusy {
+                    await model.keepSnip(fresh)
                     apply(fresh)
                     errorText = fresh.isReady ? nil : (fresh.error ?? "The wider transcript failed.")
                     return
@@ -437,9 +459,8 @@ struct ReviewView: View {
     }
 
     private func discard() async {
-        guard let diple = model.diple else { return }
         do {
-            try await diple.delete(id: snipID)
+            try await model.deleteSnip(id: snipID)
             dismiss()
         } catch {
             errorText = error.localizedDescription
