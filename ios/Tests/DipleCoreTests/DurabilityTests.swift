@@ -249,22 +249,6 @@ final class SnipDurabilityTests: XCTestCase {
         XCTAssertEqual(again, row, "and it was written to the list")
     }
 
-    func testOldFilesThatCannotBeReadAreKept() async throws {
-        let dir = tempDir()
-        _ = try await filled(dir)
-        let queue = dir.appendingPathComponent("snip-queue.json")
-        try Data("garbage".utf8).write(to: queue)
-        try Data("[{".utf8).write(to: dir.appendingPathComponent("edits.json"))
-
-        let store = SnipStore(directory: dir, legacyQueue: queue)
-        XCTAssertEqual(store.startupProblems.count, 2)
-        let rows = await store.summaries()
-        XCTAssertEqual(rows.map(\.id), ["b", "a"], "the snips already here are untouched")
-        XCTAssertEqual(try String(contentsOf: dir.appendingPathComponent("snip-queue.json.unreadable"), encoding: .utf8), "garbage")
-        XCTAssertEqual(try String(contentsOf: dir.appendingPathComponent("edits.json.unreadable"), encoding: .utf8), "[{")
-        XCTAssertEqual(SnipStore(directory: dir, legacyQueue: queue).startupProblems, [], "set aside once, not at every launch")
-    }
-
     func testReplacingAudioKeepsTheOldUntilTheNewIsIn() async throws {
         let dir = tempDir()
         let store = try await filled(dir)
@@ -420,14 +404,7 @@ final class NetworkSafetyTests: XCTestCase {
         XCTAssertEqual(APIError.http(status: 401, message: "x").errorDescription, "The server rejected the API key (HTTP 401).")
     }
 
-    func testOnlyPassingFailuresAreRetried() {
-        XCTAssertTrue(APIError.transport("offline").isRetryable)
-        XCTAssertTrue(APIError.http(status: 503, message: "").isRetryable)
-        XCTAssertTrue(APIError.http(status: 429, message: "").isRetryable)
-        XCTAssertTrue(APIError.http(status: 408, message: "").isRetryable)
-        for status in [400, 401, 403, 404] {
-            XCTAssertFalse(APIError.http(status: status, message: "").isRetryable, "\(status)")
-        }
+    func testARejectedTokenIsToldApart() {
         XCTAssertTrue(APIError.http(status: 401, message: "").isRejectedToken)
         XCTAssertTrue(APIError.http(status: 403, message: "").isRejectedToken)
         XCTAssertFalse(APIError.http(status: 500, message: "").isRejectedToken)

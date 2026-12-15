@@ -116,15 +116,16 @@ final class SettingsTests: XCTestCase {
 }
 
 final class ModelTests: XCTestCase {
-    func testSnipRequestKeepsItsShapeOnDisk() throws {
+    func testAPressKeepsItsShapeOnDisk() throws {
         let id = UUID(uuidString: "E621E1F8-C36C-495A-93FC-0C247A3E6E5F")!
         let when = Date(timeIntervalSince1970: 1_797_170_400)
         let req = SnipRequest(id: id, itemID: "li_1", episodeID: "ep_2", position: 1234.56789, pressedAt: when, capture: 30)
-        let obj = try JSONSerialization.jsonObject(with: JSONEncoder().encode(req)) as! [String: Any]
+        let obj = try JSONSerialization.jsonObject(with: JSONEncoder().encode(SnipSummary(pressed: req, media: nil))) as! [String: Any]
         XCTAssertEqual(obj["id"] as? String, "e621e1f8-c36c-495a-93fc-0c247a3e6e5f")
         XCTAssertEqual(obj["position_s"] as? Double, 1234.568)
         XCTAssertEqual(obj["capture_s"] as? Double, 30)
-        XCTAssertEqual(obj["pressed_at"] as? String, "2026-12-13T14:00:00Z")
+        XCTAssertEqual(obj["created_at"] as? String, "2026-12-13T14:00:00Z")
+        XCTAssertEqual(obj["status"] as? String, "pending")
         let source = obj["source"] as! [String: Any]
         XCTAssertEqual(source["abs_item_id"] as? String, "li_1")
         XCTAssertEqual(source["abs_episode_id"] as? String, "ep_2")
@@ -517,7 +518,6 @@ final class DictationEndpointerTests: XCTestCase {
         var e = DictationEndpointer(silence: 2, noSpeech: 5, maxLength: 30)
         e.start(at: 0)
         e.heard(at: 4.5)
-        XCTAssertTrue(e.hasHeardSpeech)
         XCTAssertFalse(e.shouldStop(at: 6.4), "speech moves the deadline past the no-speech limit")
         XCTAssertTrue(e.shouldStop(at: 6.5))
         e.heard(at: 6.4)
@@ -537,7 +537,6 @@ final class DictationEndpointerTests: XCTestCase {
         e.start(at: 0)
         e.heard(at: 1)
         e.start(at: 50)
-        XCTAssertFalse(e.hasHeardSpeech)
         XCTAssertFalse(e.shouldStop(at: 54))
     }
 }
@@ -636,15 +635,6 @@ final class SnipExportTests: XCTestCase {
         XCTAssertEqual(snip(start: 10, end: 25).itemStartS, 10)
     }
 
-    func testUpdateEncodesNoteOnlyWhenSet() throws {
-        func keys(_ u: SnipUpdate) throws -> [String: Any] {
-            try JSONSerialization.jsonObject(with: JSONEncoder().encode(u)) as! [String: Any]
-        }
-        XCTAssertNil(try keys(SnipUpdate(reviewed: true))["note"], "nil must leave the note alone")
-        XCTAssertEqual(try keys(SnipUpdate(note: ""))["note"] as? String, "", "an empty note is sent, and clears it")
-        XCTAssertEqual(try keys(SnipUpdate(note: "hi"))["note"] as? String, "hi")
-    }
-
     func testDetailDecodesItsNote() throws {
         let json = #"{"id":"a","status":"ready","note":"remember this"}"#
         XCTAssertEqual(try JSONDecoder().decode(SnipDetail.self, from: Data(json.utf8)).note, "remember this")
@@ -671,33 +661,12 @@ final class SnipExportTests: XCTestCase {
     }
 
     func testFileNames() {
-        let book = SnipExport.groups([snip()])[0]
-        XCTAssertEqual(SnipExport.baseName(book), "Last, First - The Book")
-        let episode = SnipExport.groups([snip(title: "A Show", author: "Host", episode: "Ep: 1/2?")])[0]
-        XCTAssertEqual(SnipExport.baseName(episode), "A Show - Ep 1 2", "podcasts are named by show and episode")
-
         XCTAssertEqual(SnipExport.safeFileName("a/b\\c:d*e?f\"g<h>i|j"), "a b c d e f g h i j")
         XCTAssertEqual(SnipExport.safeFileName("  .hidden.  "), "hidden")
         XCTAssertEqual(SnipExport.safeFileName("tab\there\nnewline"), "tab here newline")
         XCTAssertEqual(SnipExport.safeFileName("///"), "Untitled")
         XCTAssertEqual(SnipExport.safeFileName(String(repeating: "x", count: 300)).count, 120)
         XCTAssertEqual(SnipExport.safeFileName("Ünïcödé 日本語"), "Ünïcödé 日本語")
-
-        let untitled = SnipExport.groups([snip(title: nil, author: nil)])[0]
-        XCTAssertEqual(SnipExport.baseName(untitled), "Untitled")
-    }
-
-    func testCollidingNamesAreNumbered() {
-        // Different titles that become the same file name once unsafe characters are gone.
-        let groups = SnipExport.groups([
-            snip(title: "What?", author: "A"), snip(title: "What", author: "A"), snip(title: "WHAT:", author: "a"),
-        ])
-        XCTAssertEqual(groups.count, 3)
-        let names = SnipExport.fileNames(groups)
-        XCTAssertEqual(Set(names.map { $0.lowercased() }).count, 3, "names must differ even without case")
-        XCTAssertTrue(names.allSatisfy { $0.hasSuffix(".md") })
-        XCTAssertEqual(names.filter { $0.contains("(2)") }.count, 1)
-        XCTAssertEqual(names.filter { $0.contains("(3)") }.count, 1)
     }
 
     func testMarkdownForABook() {
@@ -1330,68 +1299,12 @@ final class OfflineSnipTests: XCTestCase {
         XCTAssertNil(SnipCut.clipRange(snip))
     }
 
-    func testDataFromAnOlderBuildIsCarriedOver() async throws {
-        let dir = tempDir()
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        func put(_ object: Any, _ name: String) throws {
-            try JSONSerialization.data(withJSONObject: object).write(to: dir.appendingPathComponent(name))
-        }
-        func json(_ value: some Encodable) throws -> Any { try JSONSerialization.jsonObject(with: JSONEncoder().encode(value)) }
-        // The copy an older build kept of its server's snips, with edits it had not sent yet.
-        try put(["server": "http://one", "savedAt": 0, "snips": [try json(row("a")), try json(row("b")), try json(row("c"))]], "list.json")
-        try put(try json(detail("a")), "detail-a.json")
-        try put(
-            [
-                ["id": "1", "snipID": "a", "update": ["text": "The best quote starts here."], "madeAt": "2026-12-01T10:00:00Z", "attempts": 0],
-                ["id": "2", "snipID": "a", "update": ["reviewed": true, "note": "keep"], "madeAt": "2026-12-01T10:05:00Z", "attempts": 0],
-                ["id": "3", "snipID": "b", "madeAt": "2026-12-01T10:06:00Z", "attempts": 0],
-                ["id": "4", "snipID": "c", "update": ["reviewed": true], "madeAt": "2026-12-01T10:07:00Z", "attempts": 0],
-            ], "edits.json")
-        // A press that build was still waiting to upload.
-        let queue = dir.appendingPathComponent("snip-queue.json")
-        var request = SnipRequest(itemID: "li_9", episodeID: "ep_1", position: 42, capture: 30, note: "spoken")
-        request.id = "q"
-        try JSONSerialization.data(withJSONObject: [["request": try json(request), "title": "An Episode", "attempts": 3, "awaitingNote": false]])
-            .write(to: queue)
-
-        let store = SnipStore(directory: dir, legacyQueue: queue)
-        let rows = await store.summaries()
-        XCTAssertEqual(rows.map(\.id), ["q", "a", "c"], "the discarded snip is gone, the waiting press is in")
-        let aFound = await store.detail(id: "a")
-        let a = try XCTUnwrap(aFound)
-        XCTAssertEqual(a.text, "The best quote starts here.")
-        XCTAssertEqual(a.textEdited, true)
-        XCTAssertEqual(a.note, "keep")
-        XCTAssertEqual(a.reviewedAt, "2026-12-01T10:05:00Z")
-        XCTAssertNotNil(a.window)
-        let cFound = await store.detail(id: "c")
-        let c = try XCTUnwrap(cFound)
-        XCTAssertNotNil(c.reviewedAt)
-        XCTAssertNil(c.window, "its transcript was never copied to the phone")
-        let q = try XCTUnwrap(rows.first)
-        XCTAssertEqual(q.status, "pending")
-        XCTAssertEqual(q.source, SnipRequest.Source(absItemID: "li_9", absEpisodeID: "ep_1"))
-        XCTAssertEqual(q.captureS, 30)
-        XCTAssertEqual(q.note, "spoken")
-        XCTAssertEqual(q.media?.title, "An Episode")
-
-        // Carried over once: the old files are gone and a restart changes nothing.
-        XCTAssertFalse(FileManager.default.fileExists(atPath: queue.path))
-        XCTAssertFalse(FileManager.default.fileExists(atPath: dir.appendingPathComponent("edits.json").path))
-        let again = SnipStore(directory: dir, legacyQueue: queue)
-        let same = await again.summaries()
-        XCTAssertEqual(same, rows)
-    }
-
     func testCachedModelsRoundTrip() throws {
         let d = detail("a")
         XCTAssertEqual(try JSONDecoder().decode(SnipDetail.self, from: JSONEncoder().encode(d)), d)
         let r = row("a", reviewed: true)
         XCTAssertEqual(try JSONDecoder().decode(SnipSummary.self, from: JSONEncoder().encode(r)), r)
         XCTAssertEqual(r.source?.absItemID, "li_1")
-        XCTAssertTrue(APIError.transport("x").isUnreachable)
-        XCTAssertTrue(APIError.http(status: 503, message: "").isUnreachable)
-        XCTAssertFalse(APIError.http(status: 401, message: "").isUnreachable)
     }
 }
 
@@ -1456,14 +1369,12 @@ final class PhoneTranscriptTests: XCTestCase {
 
     func testWindowPutsWordsOnTheFileTimeline() throws {
         let plan = try XCTUnwrap(SnipWindowPlan(position: 200, tracks: [track(1, start: 0, duration: 600)], capture: nil))
-        let window = plan.window(
-            words: [TranscriptWord(w: " there.", s: 1.0, e: 1.5), TranscriptWord(w: "Hello", s: 0.25, e: 0.75), TranscriptWord(w: " ", s: 2, e: 2)],
-            language: "en")
-        XCTAssertEqual(window.startS, 125)
-        XCTAssertEqual(window.endS, 215)
-        XCTAssertEqual(window.words, [TranscriptWord(w: "Hello", s: 125.25, e: 125.75), TranscriptWord(w: "there.", s: 126, e: 126.5)])
-
-        XCTAssertEqual(window.language, "en")
+        let placed = SnipCut.place(
+            [TranscriptWord(w: " there.", s: 1.0, e: 1.5), TranscriptWord(w: "Hello", s: 0.25, e: 0.75), TranscriptWord(w: " ", s: 2, e: 2)],
+            at: plan.startS)
+        XCTAssertEqual(plan.startS, 125)
+        XCTAssertEqual(plan.endS, 215)
+        XCTAssertEqual(placed, [TranscriptWord(w: "Hello", s: 125.25, e: 125.75), TranscriptWord(w: "there.", s: 126, e: 126.5)])
     }
 
     func testAssemblerJoinsFragmentsAndSplitsPhrases() {

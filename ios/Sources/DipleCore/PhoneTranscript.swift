@@ -34,11 +34,6 @@ public struct SnipWindowPlan: Equatable, Sendable {
         startS = (start * 1000).rounded() / 1000
         endS = (end * 1000).rounded() / 1000
     }
-
-    /// Words timed from the start of the cut-out audio, moved onto the file's timeline.
-    public func window(words: [TranscriptWord], language: String?) -> SnipRequest.Window {
-        SnipRequest.Window(startS: startS, endS: endS, language: language, words: SnipCut.place(words, at: startS))
-    }
 }
 
 /// Builds words from the pieces a recognizer hands over. A piece may be a word with its leading

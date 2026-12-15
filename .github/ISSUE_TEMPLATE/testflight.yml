@@ -1,0 +1,39 @@
+name: TestFlight access
+description: Ask to join the Diple beta on TestFlight.
+title: "TestFlight request"
+labels: ["testflight"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for wanting to try Diple. This request is public, so **do not post your email address here**. You will get a reply on this issue with how to join.
+  - type: dropdown
+    id: device
+    attributes:
+      label: Device
+      options:
+        - iPhone
+        - iPad
+    validations:
+      required: true
+  - type: input
+    id: ios
+    attributes:
+      label: iOS version
+      placeholder: "26.1"
+    validations:
+      required: true
+  - type: dropdown
+    id: abs
+    attributes:
+      label: Do you run Audiobookshelf?
+      options:
+        - "Yes"
+        - Not yet
+    validations:
+      required: true
+  - type: textarea
+    id: notes
+    attributes:
+      label: Anything else
+      description: Your car, your headset, how you listen. Optional.

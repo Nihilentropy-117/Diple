@@ -66,29 +66,6 @@ public enum SnipExport {
 
     // MARK: File names
 
-    /// A Markdown file name for each group, in the same order, safe on every filesystem and unique.
-    public static func fileNames(_ groups: [ExportGroup]) -> [String] {
-        var used = Set<String>()
-        return groups.map { group in
-            let base = baseName(group)
-            var name = base
-            var n = 2
-            // Compare without case: the usual phone and desktop filesystems fold it.
-            while !used.insert(name.lowercased()).inserted {
-                name = "\(base) (\(n))"
-                n += 1
-            }
-            return name + ".md"
-        }
-    }
-
-    /// "Author - Title" for a book, "Show - Episode" for a podcast, without an extension.
-    public static func baseName(_ group: ExportGroup) -> String {
-        let parts: [String?] = group.episodeTitle == nil ? [group.author, group.title] : [group.title, group.episodeTitle]
-        let joined = parts.compactMap { $0 }.joined(separator: " - ")
-        return safeFileName(joined)
-    }
-
     /// Strip what Windows, macOS, iOS or a sync service would refuse, and keep the name a sane length.
     public static func safeFileName(_ raw: String, maxLength: Int = 120) -> String {
         let banned = Set("/\\:*?\"<>|")
