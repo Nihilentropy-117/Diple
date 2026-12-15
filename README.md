@@ -8,7 +8,7 @@ no Diple server: everything happens in the app.
 
 | Part | State |
 | --- | --- |
-| Core logic (`DipleCore`): snapping, cutting, the snip store, search, export formats, carrying over an older build's data | 107 tests pass on Linux, plus 1 live test against Audiobookshelf. |
+| Core logic (`DipleCore`): snapping, cutting, the snip store, search, export formats | 107 tests pass on Linux, plus 1 live test against Audiobookshelf. |
 | App (`Diple` target: SwiftUI, AVPlayer, lock-screen controls, the screens for all of the above) | Compiles on Xcode 26 in CI. |
 | Making a snip on the phone: cutting the audio out of a book, Apple's on-device recognizers, an OpenAI-compatible server | **Never run.** Needs the phone. The logic around the recognizers is covered by the unit tests. |
 | Snipping an item that is streamed, not downloaded | **Never run.** The audio is cut from Audiobookshelf over the network; whether iOS does that well for every format is not known yet. |
@@ -18,7 +18,7 @@ no Diple server: everything happens in the app.
 
 ```
 ios/       SwiftPM app for xtool: DipleCore (logic) + Diple (UI and audio)
-docs/      the project website
+docs/      the project website: index.html, and remote.html on reaching Audiobookshelf away from home
 ```
 
 ## How a snip works
@@ -72,10 +72,9 @@ Because of that, the store does not fail quietly:
 
 - A change is written to disk before the app shows it. If the write fails, for instance on a full phone, nothing changes and the Snips screen says what was not saved and why.
 - A snip's transcript and its row in the list are written as one change. If the app dies in between, the next launch finishes the save.
-- Every snip has a file of its own from the moment the button is pressed, and that file says which item it came from, where, and when. Snips kept by an earlier build are given one the first time this build opens.
+- Every snip has a file of its own from the moment the button is pressed, and that file says which item it came from, where, and when.
 - A list that cannot be read is renamed `list-damaged-<time>.json`, never written over. The list is rebuilt from the snips' own files, so every snip comes back as it was, including ones still waiting to be transcribed. A snip discarded before the damage stays discarded.
 - New audio for a snip replaces the old in one step, and the old stays if that fails.
-- Files from an older build are removed only after what they held is saved here. One that cannot be read is renamed `<name>.unreadable`.
 
 ## iOS app
 
@@ -112,17 +111,15 @@ cd ios
 DIPLE_CORE_ONLY=1 swift test
 ```
 
-### Coming from a build that used a Diple server
+### Reaching Audiobookshelf away from home
 
-Earlier builds sent each press to a separate snip service. This build carries over what such a
-build left on the phone, once, at first launch:
+The phone talks straight to Audiobookshelf, so it has to reach it. On the home network it does.
+For everywhere else, the recommended setup is a Tailscale container beside Audiobookshelf, which
+gives it an `https://…ts.net` address with a real certificate: no domain, no port forwarding.
+The website has the two files and the steps: [docs/remote.html](docs/remote.html).
 
-- The copy it kept of the server's snips becomes the snips. Edits it had not sent yet are applied.
-- Presses it was still waiting to upload become snips to transcribe.
-- A snip whose transcript or audio was never copied to the phone keeps its quote, and can be searched and exported as text. It cannot be re-trimmed, and its audio clip cannot be exported.
-
-Snips that exist only on the old server stay in its `.snips/` folders beside the audio. Nothing
-reads them any more.
+Type that address into Settings with `https://` in front. Without it, a `.ts.net` name is taken as
+plain http, and that does not connect.
 
 ### CI builds
 
