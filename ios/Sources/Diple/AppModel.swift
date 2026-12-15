@@ -27,6 +27,9 @@ final class AppModel: ObservableObject {
     }
     /// Ids of snips being cut and transcribed right now.
     @Published private(set) var transcribing: Set<String> = []
+    /// A snip that could not be saved, or a problem found with the kept snips when the app
+    /// opened. It stays on the Snips screen until dismissed: the phone holds the only copy.
+    @Published var snipProblem: String?
     /// Goes up whenever a snip is added, changed or removed, so open lists know to reload.
     @Published private(set) var snipRevision = 0
     /// The last library listing that loaded, from the network or from disk.
@@ -83,6 +86,8 @@ final class AppModel: ObservableObject {
             directory: support.appendingPathComponent("Snips", isDirectory: true),
             legacyQueue: support.appendingPathComponent("snip-queue.json"))
         library = store.loadSnapshot()
+        for problem in snipStore.startupProblems { AppLog.note("snip", problem) }
+        snipProblem = snipStore.startupProblems.first
 
         player.settings = settings
         let bundle = Bundle.main.infoDictionary
@@ -160,8 +165,11 @@ final class AppModel: ObservableObject {
             if offline { AppLog.note("library", "Audiobookshelf is back in reach") }
             offline = false
             Task { await runAutoDownloads() }
+        } catch is CancellationError {
+            // The screen that asked went away. That says nothing about the server.
         } catch {
             if !offline { AppLog.note("library", "refresh failed: \(Self.reason(error))") }
+            if (error as? APIError)?.isRejectedToken == true { show("Audiobookshelf rejected the API key. Check it in Settings.") }
             offline = true
         }
     }
@@ -355,13 +363,37 @@ final class AppModel: ObservableObject {
         AppLog.note("snip", "\(request.id.prefix(8)) pressed at \(formatTime(position)) in \(info.key)")
         Task {
             // On disk first: a snip is never only in memory.
-            await snipStore.add(SnipSummary(pressed: request, media: media))
+            do {
+                try await snipStore.add(SnipSummary(pressed: request, media: media))
+            } catch {
+                snipNotSaved("The snip at \(formatTime(position)) was not kept.", error)
+                return
+            }
             await snipsChanged()
             if wantsNote, let note = await takeNote(resume: wasPlaying) {
-                _ = try? await snipStore.update(id: request.id, SnipUpdate(note: note))
+                do {
+                    _ = try await snipStore.update(id: request.id, SnipUpdate(note: note))
+                } catch {
+                    snipNotSaved("The spoken note was not kept.", error)
+                }
                 await snipsChanged()
             }
             await process(request.id)
+        }
+    }
+
+    /// Say plainly that something about a snip did not reach the disk, and why.
+    private func snipNotSaved(_ what: String, _ error: Error) {
+        AppLog.note("snip", "\(what) \(Self.reason(error))")
+        snipProblem = "\(what) \(Self.reason(error))"
+    }
+
+    /// A snip's progress mark is a convenience: if it cannot be written, the work goes on.
+    private func mark(_ status: String, error: String? = nil, id: String) async {
+        do {
+            try await snipStore.setStatus(status, error: error, id: id)
+        } catch let failure {
+            AppLog.note("snip", "\(id.prefix(8)) could not be marked \(status): \(Self.reason(failure))")
         }
     }
 
@@ -453,7 +485,7 @@ final class AppModel: ObservableObject {
     private func process(_ id: String) async {
         guard !transcribing.contains(id), let row = await snipStore.row(id: id), !row.isReady else { return }
         transcribing.insert(id)
-        await snipStore.setStatus("processing", id: id)
+        await mark("processing", id: id)
         await snipsChanged()
         let tag = String(id.prefix(8))
         do {
@@ -476,10 +508,10 @@ final class AppModel: ObservableObject {
                 // Read the row again: a note may have been added while this ran.
                 let current = await snipStore.row(id: id)
                 let snip = SnipCut.finish(current ?? row, plan: plan, heard: heard, duration: source.track.duration)
-                if await snipStore.save(snip, trackStartS: source.track.startOffset) {
-                    await snipStore.keepAudio(at: audio, for: snip)
-                } else {
-                    try? FileManager.default.removeItem(at: audio)
+                // The audio goes in first, so the snip never points at audio that is not there.
+                // nil means the snip was discarded meanwhile; the audio went with it.
+                if try await snipStore.keepAudio(at: audio, for: snip) != nil {
+                    try await snipStore.save(snip, trackStartS: source.track.startOffset)
                 }
             } catch {
                 try? FileManager.default.removeItem(at: audio)
@@ -487,7 +519,7 @@ final class AppModel: ObservableObject {
             }
         } catch {
             AppLog.note("snip", "\(tag) failed: \(Self.reason(error))")
-            await snipStore.setStatus("failed", error: Self.reason(error), id: id)
+            await mark("failed", error: Self.reason(error), id: id)
         }
         transcribing.remove(id)
         await snipsChanged()
@@ -565,9 +597,17 @@ final class AppModel: ObservableObject {
         return fresh
     }
 
-    func deleteSnip(id: String) async {
-        await snipStore.forget(id: id)
+    /// Discard a snip. False when the phone could not save the change; the snip is then still there.
+    @discardableResult
+    func deleteSnip(id: String) async -> Bool {
+        do {
+            try await snipStore.forget(id: id)
+        } catch {
+            snipNotSaved("The snip could not be discarded.", error)
+            return false
+        }
         await snipsChanged()
+        return true
     }
 
     /// Transcribe further out on either side of a snip's transcript, from the book's audio, and
@@ -593,8 +633,10 @@ final class AppModel: ObservableObject {
                     throw SnipStore.Failure(message: "This snip is no longer on the phone.")
                 }
                 let widened = SnipCut.widened(current, startS: wider.startS, endS: wider.endS, heard: heard)
-                await snipStore.save(widened)
-                await snipStore.keepAudio(at: audio, for: widened)
+                guard try await snipStore.keepAudio(at: audio, for: widened) != nil else {
+                    throw SnipStore.Failure(message: "This snip is no longer on the phone.")
+                }
+                try await snipStore.save(widened)
                 await snipsChanged()
                 return widened
             } catch {

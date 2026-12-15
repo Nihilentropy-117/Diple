@@ -1208,9 +1208,9 @@ final class OfflineSnipTests: XCTestCase {
     func testSnipLivesOnThePhoneFromPressToReview() async throws {
         let dir = tempDir()
         let store = SnipStore(directory: dir)
-        await store.add(pressed("a"))
-        await store.add(pressed("a"))
-        await store.add(pressed("b", item: "li_2"))
+        try await store.add(pressed("a"))
+        try await store.add(pressed("a"))
+        try await store.add(pressed("b", item: "li_2"))
         var rows = await store.summaries()
         XCTAssertEqual(rows.map(\.id), ["b", "a"], "newest first, and a press is kept once")
         XCTAssertEqual(rows[1].status, "pending")
@@ -1222,7 +1222,7 @@ final class OfflineSnipTests: XCTestCase {
 
         // A note spoken while the snip is being transcribed survives the transcript arriving.
         try await store.update(id: "a", SnipUpdate(note: "remember"))
-        await store.setStatus("processing", id: "a")
+        try await store.setStatus("processing", id: "a")
 
         let plan = try XCTUnwrap(SnipWindowPlan(position: 200, tracks: [ABSTrack(index: 1, startOffset: 0, duration: 600, contentUrl: "/f", mimeType: nil, ext: "mp3")], capture: nil))
         let heard = [("Before.", 60.0), ("The", 70.0), ("road", 70.5), ("was", 71.0), ("empty.", 71.5), ("After", 80.0)]
@@ -1230,10 +1230,10 @@ final class OfflineSnipTests: XCTestCase {
         let rowFound = await store.row(id: "a")
         let row = try XCTUnwrap(rowFound)
         let made = SnipCut.finish(row, plan: plan, heard: heard, duration: 600)
-        let stored = await store.save(made, trackStartS: 0)
-        XCTAssertTrue(stored)
-        let kept = await store.keepAudio(at: audioFile(), for: made)
+        let kept = try await store.keepAudio(at: audioFile(), for: made)
         XCTAssertNotNil(kept)
+        let stored = try await store.save(made, trackStartS: 0)
+        XCTAssertTrue(stored)
 
         // Everything is still there after a restart.
         let again = SnipStore(directory: dir)
@@ -1275,8 +1275,10 @@ final class OfflineSnipTests: XCTestCase {
         XCTAssertEqual(wider.startS, 65)
         XCTAssertEqual(wider.endS, 215)
         let widened = SnipCut.widened(approved, startS: wider.startS, endS: wider.endS, heard: [TranscriptWord(w: "Fresh.", s: 130.5, e: 131)])
-        await again.save(widened)
-        await again.keepAudio(at: audioFile([9]), for: widened)
+        try await again.keepAudio(at: audioFile([9]), for: widened)
+        let old = await again.audio(for: approved)
+        XCTAssertNotNil(old, "the old window's audio stays until the snip is saved with the new one")
+        try await again.save(widened)
         let nowFound = await again.detail(id: "a")
         let now = try XCTUnwrap(nowFound)
         XCTAssertEqual(now.text, "Fresh.")
@@ -1290,18 +1292,18 @@ final class OfflineSnipTests: XCTestCase {
         XCTAssertThrowsError(try SnipCut.widen(SnipDetail.Window(startS: 0, endS: 1190, words: []), before: 0, after: 60, duration: 0))
 
         // A failure is kept with its reason; discarding takes the files along.
-        await again.setStatus("failed", error: "no speech model", id: "b")
+        try await again.setStatus("failed", error: "no speech model", id: "b")
         let failed = await again.detail(id: "b")
         XCTAssertEqual(failed?.error, "no speech model")
         XCTAssertEqual(failed?.isFailed, true)
-        await again.forget(id: "a")
+        try await again.forget(id: "a")
         let gone = await again.detail(id: "a")
         XCTAssertNil(gone)
         XCTAssertFalse(FileManager.default.fileExists(atPath: try XCTUnwrap(fresh).path))
         // A snip discarded while it was being transcribed stays discarded.
-        let late = await again.save(made)
+        let late = try await again.save(made)
         XCTAssertFalse(late)
-        let refused = await again.keepAudio(at: audioFile(), for: made)
+        let refused = try await again.keepAudio(at: audioFile(), for: made)
         XCTAssertNil(refused)
     }
 

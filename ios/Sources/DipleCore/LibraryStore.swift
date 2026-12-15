@@ -33,20 +33,20 @@ public struct LibraryStore: Sendable {
         try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
     }
 
+    // The library is a cache: an unreadable copy is as good as none, and is fetched again.
     private func read<T: Decodable>(_ type: T.Type, _ name: String) -> T? {
-        guard let data = try? Data(contentsOf: dir.appendingPathComponent(name)) else { return nil }
-        return try? JSONDecoder().decode(T.self, from: data)
+        (try? JSONFile.read(T.self, at: dir.appendingPathComponent(name))) ?? nil
     }
 
     private func write<T: Encodable>(_ value: T, _ name: String) {
-        guard let data = try? JSONEncoder().encode(value) else { return }
-        try? data.write(to: dir.appendingPathComponent(name), options: .atomic)
+        do {
+            try JSONFile.write(value, to: dir.appendingPathComponent(name))
+        } catch {
+            AppLog.note("library", "\(name) could not be saved for offline use: \(error.localizedDescription)")
+        }
     }
 
-    private func detailName(_ itemID: String) -> String {
-        let safe = itemID.map { $0.isLetter || $0.isNumber || $0 == "-" || $0 == "_" ? $0 : "_" }
-        return "item-\(String(safe)).json"
-    }
+    private func detailName(_ itemID: String) -> String { "item-\(JSONFile.safeName(itemID)).json" }
 
     public func loadSnapshot() -> LibrarySnapshot? { read(LibrarySnapshot.self, "library.json") }
     public func save(_ snapshot: LibrarySnapshot) { write(snapshot, "library.json") }

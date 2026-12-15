@@ -23,13 +23,20 @@ public enum APIError: Error, Equatable, LocalizedError {
         }
     }
 
-    /// True when retrying later could succeed (offline, server down), false when the request itself is wrong.
+    /// True when the same request could succeed later with nothing changed: offline, a server
+    /// that is down or busy. A rejected token is not: trying again helps only once it is replaced.
     public var isRetryable: Bool {
         switch self {
         case .transport: return true
-        case .http(let status, _): return status == 401 || status == 403 || status == 408 || status == 429 || status >= 500
+        case .http(let status, _): return status == 408 || status == 429 || status >= 500
         case .badURL, .decoding: return false
         }
+    }
+
+    /// True when the server turned the token down. Nothing gets through until it is changed.
+    public var isRejectedToken: Bool {
+        if case .http(let status, _) = self { return status == 401 || status == 403 }
+        return false
     }
 
     /// True when the server could not be reached at all: no network, or a proxy answering for a
@@ -43,16 +50,73 @@ public enum APIError: Error, Equatable, LocalizedError {
     }
 }
 
-/// Tidy a server address typed on a phone keyboard: add a scheme, drop trailing slashes and spaces.
+/// Tidy a server address typed on a phone keyboard: add a scheme, drop trailing slashes and
+/// spaces. Paths are joined onto the result, so a query or a fragment pasted along with the
+/// address is dropped. Only http and https are servers.
+///
+/// An address typed without a scheme is taken as http: most Audiobookshelf servers are on the
+/// home network, where there is no certificate. `sendsTokenUnprotected` says when that matters.
 public func normalizeServerURL(_ raw: String) -> URL? {
     var s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !s.isEmpty else { return nil }
-    if !s.lowercased().hasPrefix("http://") && !s.lowercased().hasPrefix("https://") {
-        s = "http://" + s
+    if !s.contains("://") { s = "http://" + s }
+    guard var parts = URLComponents(string: s), let scheme = parts.scheme?.lowercased(), scheme == "http" || scheme == "https",
+        let host = parts.host, !host.isEmpty
+    else { return nil }
+    parts.scheme = scheme
+    parts.query = nil
+    parts.fragment = nil
+    var path = parts.percentEncodedPath
+    while path.hasSuffix("/") { path.removeLast() }
+    parts.percentEncodedPath = path
+    return parts.url
+}
+
+/// True when a server address would carry the token unencrypted across networks other people
+/// share: plain http to anything but this device, the home network, or a private overlay such
+/// as Tailscale. Plain http stays allowed either way; this is for warning the listener.
+public func sendsTokenUnprotected(_ url: URL) -> Bool {
+    guard url.scheme?.lowercased() == "http", let host = url.host?.lowercased() else { return false }
+    if host == "localhost" || host.hasSuffix(".local") || host.hasSuffix(".lan") || host.hasSuffix(".home.arpa")
+        || host.hasSuffix(".internal") || host.hasSuffix(".ts.net") || !host.contains(".") && !host.contains(":")
+    {
+        return false
     }
-    while s.hasSuffix("/") { s.removeLast() }
-    guard let url = URL(string: s), let host = url.host, !host.isEmpty else { return nil }
-    return url
+    let parts = host.split(separator: ".").compactMap { Int($0) }
+    if parts.count == 4, host.split(separator: ".").count == 4 {
+        switch (parts[0], parts[1]) {
+        case (10, _), (127, _), (192, 168), (169, 254): return false
+        case (172, 16...31): return false
+        case (100, 64...127): return false  // carrier-grade and Tailscale addresses
+        default: return true
+        }
+    }
+    // IPv6: loopback, link-local and unique local addresses stay on the home network.
+    if host.contains(":") { return !(host == "::1" || host.hasPrefix("fe80:") || host.hasPrefix("fc") || host.hasPrefix("fd")) }
+    return true
+}
+
+/// Lets a Swift task that is cancelled stop the request made for it.
+private final class RequestHandle: @unchecked Sendable {
+    private let lock = NSLock()
+    private var task: URLSessionDataTask?
+    private var cancelled = false
+
+    func hold(_ task: URLSessionDataTask) {
+        lock.lock()
+        self.task = task
+        let late = cancelled
+        lock.unlock()
+        if late { task.cancel() }
+    }
+
+    func cancel() {
+        lock.lock()
+        cancelled = true
+        let task = self.task
+        lock.unlock()
+        task?.cancel()
+    }
 }
 
 struct HTTP: Sendable {
@@ -86,20 +150,32 @@ struct HTTP: Sendable {
     }
 
     /// Returns the body and status for any 2xx; throws `APIError` otherwise.
+    /// Cancelling the task that waits here cancels the request, and throws `CancellationError`.
     @discardableResult
     func send(_ req: URLRequest) async throws -> (Data, Int) {
-        let (data, status): (Data, Int) = try await withCheckedThrowingContinuation { cont in
-            let task = session.dataTask(with: req) { data, response, error in
-                if let error {
-                    AppLog.note("http", "\(Self.label(req)) did not get through: \(error.localizedDescription)")
-                    cont.resume(throwing: APIError.transport(error.localizedDescription))
-                } else if let http = response as? HTTPURLResponse {
-                    cont.resume(returning: (data ?? Data(), http.statusCode))
-                } else {
-                    cont.resume(throwing: APIError.transport("no HTTP response"))
+        let handle = RequestHandle()
+        let (data, status): (Data, Int) = try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { cont in
+                let task = session.dataTask(with: req) { data, response, error in
+                    if let error {
+                        if (error as? URLError)?.code == .cancelled || (error as NSError).code == NSURLErrorCancelled {
+                            // Given up on, not failed: nothing to log, and no sign the server is out of reach.
+                            cont.resume(throwing: CancellationError())
+                            return
+                        }
+                        AppLog.note("http", "\(Self.label(req)) did not get through: \(error.localizedDescription)")
+                        cont.resume(throwing: APIError.transport(error.localizedDescription))
+                    } else if let http = response as? HTTPURLResponse {
+                        cont.resume(returning: (data ?? Data(), http.statusCode))
+                    } else {
+                        cont.resume(throwing: APIError.transport("no HTTP response"))
+                    }
                 }
+                handle.hold(task)
+                task.resume()
             }
-            task.resume()
+        } onCancel: {
+            handle.cancel()
         }
         guard (200..<300).contains(status) else {
             var message = String(data: data.prefix(300), encoding: .utf8) ?? ""

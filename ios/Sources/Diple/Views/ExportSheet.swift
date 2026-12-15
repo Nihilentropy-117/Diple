@@ -175,11 +175,16 @@ final class ExportJob: ObservableObject {
                 phase = .finished("Exported \(count).")
                 return
             }
+            var deleted = 0
             for (i, snip) in snips.enumerated() {
                 phase = .working("Deleting \(i + 1) of \(snips.count)")
-                await model.deleteSnip(id: snip.id)
+                if await model.deleteSnip(id: snip.id) { deleted += 1 }
             }
-            phase = .finished("Exported and deleted \(count).")
+            let stayed = snips.count - deleted
+            phase = .finished(
+                stayed == 0
+                    ? "Exported and deleted \(count)."
+                    : "Exported \(count). \(stayed) could not be deleted and \(stayed == 1 ? "is" : "are") still on this phone.")
         }
     }
 

@@ -36,7 +36,7 @@ final class SnipBrowser: ObservableObject {
     }
 
     func discard(_ snip: SnipSummary, _ model: AppModel) async {
-        await model.deleteSnip(id: snip.id)
+        guard await model.deleteSnip(id: snip.id) else { return }
         toReview.removeAll { $0.id == snip.id }
         saved.removeAll { $0.id == snip.id }
         arrange()
@@ -83,6 +83,15 @@ struct SnipsView: View {
             .listRowBackground(Color.clear)
             .listRowInsets(EdgeInsets())
             .listRowSeparator(.hidden)
+
+            if let problem = model.snipProblem {
+                Section {
+                    Label(problem, systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
+                    Button("Dismiss") { model.snipProblem = nil }
+                }
+                .listRowBackground(theme.surface)
+                .listRowSeparatorTint(theme.separator)
+            }
 
             Group {
                 content

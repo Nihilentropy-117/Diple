@@ -8,7 +8,7 @@ no Diple server: everything happens in the app.
 
 | Part | State |
 | --- | --- |
-| Core logic (`DipleCore`): snapping, cutting, the snip store, search, export formats, carrying over an older build's data | 92 tests pass on Linux, plus 1 live test against Audiobookshelf. |
+| Core logic (`DipleCore`): snapping, cutting, the snip store, search, export formats, carrying over an older build's data | 102 tests pass on Linux, plus 1 live test against Audiobookshelf. |
 | App (`Diple` target: SwiftUI, AVPlayer, lock-screen controls, the screens for all of the above) | Compiles on Xcode 26 in CI. |
 | Making a snip on the phone: cutting the audio out of a book, Apple's on-device recognizers, an OpenAI-compatible server | **Never run.** Needs the phone. The logic around the recognizers is covered by the unit tests. |
 | Snipping an item that is streamed, not downloaded | **Never run.** The audio is cut from Audiobookshelf over the network; whether iOS does that well for every format is not known yet. |
@@ -59,12 +59,22 @@ Application Support/Snips/
   list.json                          every snip, without its transcript
   detail-<snip id>.json              one snip with the words of its transcript window
   window-<snip id>-<from>-<to>.m4a   the audio of that window
+  list.backup.json                   the list as it stood when the app last opened
+  saving.json                        present only while one snip is being rewritten
 ```
 
 The audio kept is the whole transcript window, not only the snip, so edges can be moved later
 without the book. Export cuts each snip's own clip from it.
 
 **The phone holds the only copy.** Export is how snips leave it, and how they are backed up.
+
+Because of that, the store does not fail quietly:
+
+- A change is written to disk before the app shows it. If the write fails, for instance on a full phone, nothing changes and the Snips screen says what was not saved and why.
+- A snip's transcript and its row in the list are written as one change. If the app dies in between, the next launch finishes the save.
+- A list that cannot be read is renamed `list-damaged-<time>.json`, never written over. The list is rebuilt from the backup and from the snips' own files. A snip rebuilt from its own file alone keeps its quote, note, transcript and audio, but no longer knows which item it came from, so its transcript cannot be widened.
+- New audio for a snip replaces the old in one step, and the old stays if that fails.
+- Files from an older build are removed only after what they held is saved here. One that cannot be read is renamed `<name>.unreadable`.
 
 ## iOS app
 

@@ -31,6 +31,15 @@ struct SettingsView: View {
         .navigationTitle("Settings")
     }
 
+    /// Plain http is allowed, for servers at home. Beyond the home network it needs saying.
+    private var unprotectedWarning: some View {
+        Label(
+            "This address is not encrypted. The API key and everything sent with it can be read on the networks in between. Use an https:// address if the server has one.",
+            systemImage: "lock.open"
+        )
+        .font(.footnote).foregroundStyle(.orange)
+    }
+
     @ViewBuilder
     private var sections: some View {
         Section("Appearance") {
@@ -43,6 +52,9 @@ struct SettingsView: View {
             TextField("Address, e.g. 10.0.0.5:13378", text: $model.settings.absAddress)
                 .serverField()
             SecureField("API key", text: $model.absToken)
+            if let url = model.settings.absURL, sendsTokenUnprotected(url) {
+                unprotectedWarning
+            }
             if let absStatus {
                 Text(absStatus).font(.footnote).foregroundStyle(.secondary)
             }
@@ -114,6 +126,9 @@ struct SettingsView: View {
                 TextField("Address, e.g. 10.0.0.5:8000", text: $model.settings.openAIAddress)
                     .serverField()
                 SecureField("API key", text: $model.openAIKey)
+                if let url = normalizeServerURL(model.settings.openAIAddress), sendsTokenUnprotected(url) {
+                    unprotectedWarning
+                }
                 TextField("Model, e.g. whisper-1", text: $model.settings.openAIModel)
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()

@@ -39,7 +39,7 @@ public final class AppLog: @unchecked Sendable {
 
     /// Add one line: when, which part of the app, and what happened.
     public func add(_ area: String, _ message: String, at date: Date = Date()) {
-        let flat = message.replacingOccurrences(of: "\n", with: " ")
+        let flat = Self.redacted(message.replacingOccurrences(of: "\n", with: " "))
         let line = "\(stamp.string(from: date)) [\(area)] \(flat.prefix(Self.maxLineLength))"
         lock.lock()
         defer { lock.unlock() }
@@ -59,6 +59,25 @@ public final class AppLog: @unchecked Sendable {
         } else {
             rewrite()
         }
+    }
+
+    private static let secrets: [(NSRegularExpression, String)] = [
+        // "Bearer abc", as in an echoed Authorization header.
+        (#"(?i)\b(bearer|basic)\s+[A-Za-z0-9._~+/=-]{6,}"#, "$1 [hidden]"),
+        // token=abc, "api_key": "abc", password: abc
+        (#"(?i)\b(token|api[_-]?key|apikey|key|secret|password|passwd|authorization)("?\s*[=:]\s*"?)[^\s"&,;}]{4,}"#, "$1$2[hidden]"),
+        // A JSON Web Token, wherever it turns up.
+        (#"\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}"#, "[hidden]"),
+    ].compactMap { pattern, with in (try? NSRegularExpression(pattern: pattern)).map { ($0, with) } }
+
+    /// A line with anything that looks like a credential blanked out. Every line passes through
+    /// here, because servers answer with text of their own choosing and errors quote it.
+    public static func redacted(_ text: String) -> String {
+        var out = text
+        for (pattern, with) in secrets {
+            out = pattern.stringByReplacingMatches(in: out, range: NSRange(out.startIndex..., in: out), withTemplate: with)
+        }
+        return out
     }
 
     /// Every line, oldest first.

@@ -440,7 +440,10 @@ struct ReviewView: View {
     }
 
     private func discard() async {
-        await model.deleteSnip(id: snipID)
+        guard await model.deleteSnip(id: snipID) else {
+            errorText = model.snipProblem ?? "The snip could not be discarded."
+            return
+        }
         dismiss()
     }
 }

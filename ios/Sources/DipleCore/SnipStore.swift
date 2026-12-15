@@ -56,6 +56,9 @@ extension SnipUpdate {
 
 /// Every snip, kept on the phone: the list, each snip's transcript window, and the audio of that
 /// window. This is the only copy; nothing else holds the snips.
+///
+/// So nothing here fails quietly. A change is on disk before it is in memory, a write that
+/// fails is thrown to the caller, and a file that cannot be read is set aside, never overwritten.
 public actor SnipStore {
     public struct Failure: Error, LocalizedError, Equatable {
         public let message: String
@@ -70,31 +73,44 @@ public actor SnipStore {
         var snips: [SnipSummary]
     }
 
+    /// Names the snip whose transcript is being rewritten, from before the first file changes
+    /// until the last one has. Found at launch, it says which snip a crash may have left half saved.
+    private struct Journal: Codable {
+        let id: String
+    }
+
     private let dir: URL
     private var saved: Saved
+
+    /// What went wrong while the store was opened, one sentence each, for the log and the screen.
+    /// Empty on a normal launch.
+    public nonisolated let startupProblems: [String]
 
     /// `legacyQueue` is the file an older build kept presses in while they waited to upload.
     /// Those presses, and edits that build had not sent yet, are folded into the store once.
     public init(directory: URL, legacyQueue: URL? = nil) {
         dir = directory
-        try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        var list =
-            (try? Data(contentsOf: directory.appendingPathComponent("list.json")))
-            .flatMap { try? JSONDecoder().decode(Saved.self, from: $0) } ?? Saved(snips: [])
-        var changed = Self.adoptEdits(in: directory, into: &list)
-        if let legacyQueue, Self.adoptQueue(legacyQueue, into: &list) { changed = true }
+        var problems: [String] = []
+        do {
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        } catch {
+            problems.append("The folder for snips could not be made: \(error.localizedDescription)")
+        }
+        var list = Self.loadList(in: directory, problems: &problems)
+        Self.finishInterruptedSave(in: directory, list: &list, problems: &problems)
+        Self.adoptLegacy(in: directory, queue: legacyQueue, list: &list, problems: &problems)
         saved = list
-        if changed { Self.write(list, to: directory.appendingPathComponent("list.json")) }
+        startupProblems = problems
     }
 
     // MARK: Files
 
-    private static func safe(_ id: String) -> String {
-        String(id.map { $0.isLetter || $0.isNumber || $0 == "-" || $0 == "_" ? $0 : "_" })
-    }
+    private static func listFile(in dir: URL) -> URL { dir.appendingPathComponent("list.json") }
+    private static func backupFile(in dir: URL) -> URL { dir.appendingPathComponent("list.backup.json") }
+    private static func journalFile(in dir: URL) -> URL { dir.appendingPathComponent("saving.json") }
 
     private static func detailFile(_ id: String, in dir: URL) -> URL {
-        dir.appendingPathComponent("detail-\(safe(id)).json")
+        dir.appendingPathComponent("detail-\(JSONFile.safeName(id)).json")
     }
 
     private func detailFile(_ id: String) -> URL { Self.detailFile(id, in: dir) }
@@ -102,27 +118,30 @@ public actor SnipStore {
     /// Named for the window it covers, so audio from before the window was widened is never played.
     private func audioFile(_ snip: SnipDetail) -> URL? {
         guard let window = snip.window else { return nil }
-        let name = "window-\(Self.safe(snip.id))-\(Int(window.startS * 1000))-\(Int(window.endS * 1000)).m4a"
+        let name = "window-\(JSONFile.safeName(snip.id))-\(Int(window.startS * 1000))-\(Int(window.endS * 1000)).m4a"
         return dir.appendingPathComponent(name)
     }
 
     private static func removeAudio(id: String, in dir: URL, except keep: URL? = nil) {
-        let prefix = "window-\(safe(id))-"
+        let prefix = "window-\(JSONFile.safeName(id))-"
         let names = (try? FileManager.default.contentsOfDirectory(atPath: dir.path)) ?? []
         for name in names where name.hasPrefix(prefix) && name != keep?.lastPathComponent {
             try? FileManager.default.removeItem(at: dir.appendingPathComponent(name))
         }
     }
 
-    private static func write<T: Encodable>(_ value: T, to file: URL) {
-        guard let data = try? JSONEncoder().encode(value) else { return }
-        try? data.write(to: file, options: .atomic)
+    /// Put a list on disk. Memory follows only once this has returned.
+    private func persist(_ list: Saved) throws {
+        do {
+            try JSONFile.write(list, to: Self.listFile(in: dir))
+        } catch {
+            throw Failure(message: "The snips could not be saved on this phone: \(error.localizedDescription)")
+        }
     }
 
-    private func saveList() { Self.write(saved, to: dir.appendingPathComponent("list.json")) }
-
+    /// A snip's transcript as kept. nil when there is none, or when its file cannot be read.
     private static func rawDetail(_ id: String, in dir: URL) -> SnipDetail? {
-        (try? Data(contentsOf: detailFile(id, in: dir))).flatMap { try? JSONDecoder().decode(SnipDetail.self, from: $0) }
+        (try? JSONFile.read(SnipDetail.self, at: detailFile(id, in: dir))) ?? nil
     }
 
     private func rawDetail(_ id: String) -> SnipDetail? { Self.rawDetail(id, in: dir) }
@@ -141,6 +160,91 @@ public actor SnipStore {
         return out
     }
 
+    // MARK: Opening
+
+    /// Read the list. A list that is missing while snips are plainly here, or that cannot be
+    /// read, is rebuilt from the copy made at the last launch and from the snips' own files;
+    /// the unreadable file is set aside under another name, not written over.
+    private static func loadList(in dir: URL, problems: inout [String]) -> Saved {
+        let (file, backup) = (listFile(in: dir), backupFile(in: dir))
+        do {
+            if let list = try JSONFile.read(Saved.self, at: file) {
+                // A good list: keep a copy of it as it stood when the app opened.
+                if let data = try? Data(contentsOf: file) { try? data.write(to: backup, options: .atomic) }
+                return list
+            }
+            let names = (try? FileManager.default.contentsOfDirectory(atPath: dir.path)) ?? []
+            guard names.contains(where: { $0.hasPrefix("detail-") }) || names.contains(backup.lastPathComponent) else {
+                return Saved(snips: [])  // a first launch
+            }
+            problems.append("The list of snips was missing. It was rebuilt from what is on this phone.")
+        } catch {
+            let aside = dir.appendingPathComponent("list-damaged-\(Int(Date().timeIntervalSince1970)).json")
+            try? FileManager.default.moveItem(at: file, to: aside)
+            problems.append(
+                "The list of snips could not be read (\(error.localizedDescription)). It was rebuilt from what is on this phone, "
+                    + "and the unreadable file was kept as \(aside.lastPathComponent).")
+        }
+        var list = ((try? JSONFile.read(Saved.self, at: backup)) ?? nil) ?? Saved(snips: [])
+        recover(in: dir, into: &list)
+        do {
+            try JSONFile.write(list, to: file)
+        } catch {
+            problems.append("The rebuilt list of snips could not be saved: \(error.localizedDescription)")
+        }
+        return list
+    }
+
+    /// Bring a list up to date from the snips' own files: rows the list lacks are made from
+    /// them, and rows older than their file are refreshed.
+    private static func recover(in dir: URL, into list: inout Saved) {
+        let names = ((try? FileManager.default.contentsOfDirectory(atPath: dir.path)) ?? []).sorted()
+        for name in names where name.hasPrefix("detail-") && name.hasSuffix(".json") {
+            let file = dir.appendingPathComponent(name)
+            guard let snip = (try? JSONFile.read(SnipDetail.self, at: file)) ?? nil else { continue }
+            if let i = list.snips.firstIndex(where: { $0.id == snip.id }) {
+                if (snip.updatedAt ?? "") > (list.snips[i].updatedAt ?? "") { list.snips[i] = row(list.snips[i], from: snip) }
+            } else if let made = recoveredRow(snip, file: file) {
+                list.snips.append(made)
+            }
+        }
+        list.snips.sort { ($0.createdAt ?? "") > ($1.createdAt ?? "") }
+    }
+
+    /// A list row for a snip known only from its transcript file. Which item it came from is
+    /// not kept there, so it can be read, edited and exported, but not widened from the book.
+    private static func recoveredRow(_ snip: SnipDetail, file: URL) -> SnipSummary? {
+        let written = (try? file.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate
+        var row: [String: Any] = ["id": snip.id, "status": snip.status, "position_s": snip.startS ?? snip.file?.offsetS ?? 0]
+        if let made = snip.updatedAt ?? written.map(SnipRequest.timestamp) { row["created_at"] = made }
+        guard let data = try? JSONSerialization.data(withJSONObject: row),
+            let bare = try? JSONDecoder().decode(SnipSummary.self, from: data)
+        else { return nil }
+        var out = Self.row(bare, from: snip)
+        out.media = snip.media
+        return out
+    }
+
+    /// A crash between writing a snip's transcript and writing the list leaves the two out of
+    /// step. The journal names the snip; the transcript is the newer of the two, so the list follows it.
+    private static func finishInterruptedSave(in dir: URL, list: inout Saved, problems: inout [String]) {
+        let journal = journalFile(in: dir)
+        guard FileManager.default.fileExists(atPath: journal.path) else { return }
+        if let id = ((try? JSONFile.read(Journal.self, at: journal)) ?? nil)?.id, let snip = rawDetail(id, in: dir),
+            let i = list.snips.firstIndex(where: { $0.id == id }), row(list.snips[i], from: snip) != list.snips[i]
+        {
+            list.snips[i] = row(list.snips[i], from: snip)
+            do {
+                try JSONFile.write(list, to: listFile(in: dir))
+            } catch {
+                // Left in place, so the next launch tries again.
+                problems.append("A snip saved just before the app closed could not be finished: \(error.localizedDescription)")
+                return
+            }
+        }
+        try? FileManager.default.removeItem(at: journal)
+    }
+
     // MARK: Carrying over an older build's data
 
     private struct LegacyEdit: Decodable {
@@ -149,78 +253,149 @@ public actor SnipStore {
         let madeAt: String?
     }
 
-    /// Edits an older build made while its server was out of reach. They were only ever applied
-    /// on top of the kept copy when read; write them into it for good.
-    private static func adoptEdits(in dir: URL, into list: inout Saved) -> Bool {
-        let file = dir.appendingPathComponent("edits.json")
-        guard let data = try? Data(contentsOf: file) else { return false }
-        defer { try? FileManager.default.removeItem(at: file) }
-        guard let edits = try? JSONDecoder().decode([LegacyEdit].self, from: data), !edits.isEmpty else { return false }
-        for edit in edits {
-            guard let i = list.snips.firstIndex(where: { $0.id == edit.snipID }) else { continue }
-            guard let update = edit.update else {
-                list.snips.remove(at: i)
-                try? FileManager.default.removeItem(at: detailFile(edit.snipID, in: dir))
-                removeAudio(id: edit.snipID, in: dir)
-                continue
-            }
-            let date = edit.madeAt.flatMap { ISO8601DateFormatter().date(from: $0) } ?? Date()
-            let changed = update.applied(to: rawDetail(edit.snipID, in: dir) ?? SnipDetail(row: list.snips[i]), at: date)
-            if changed.window != nil { write(changed, to: detailFile(edit.snipID, in: dir)) }
-            list.snips[i] = row(list.snips[i], from: changed)
-        }
-        return true
-    }
-
     private struct LegacyPending: Decodable {
         let request: SnipRequest
         let title: String?
     }
 
-    /// Presses an older build was still waiting to upload. They become snips to process here.
-    private static func adoptQueue(_ file: URL, into list: inout Saved) -> Bool {
-        guard let data = try? Data(contentsOf: file) else { return false }
-        defer { try? FileManager.default.removeItem(at: file) }
-        guard let queued = try? JSONDecoder().decode([LegacyPending].self, from: data), !queued.isEmpty else { return false }
-        for item in queued where !list.snips.contains(where: { $0.id == item.request.id }) {
-            let media = item.title.map { SnipSummary.Media(title: $0, author: nil, episodeTitle: nil) }
-            list.snips.insert(SnipSummary(pressed: item.request, media: media), at: 0)
+    /// A legacy file's contents. A file that cannot be understood is renamed, not deleted, so
+    /// it is neither lost nor tried again at every launch.
+    private static func legacy<T: Decodable>(_ type: T.Type, at file: URL, problems: inout [String]) -> T? {
+        do {
+            return try JSONFile.read(T.self, at: file)
+        } catch {
+            let aside = file.appendingPathExtension("unreadable")
+            try? FileManager.default.removeItem(at: aside)
+            try? FileManager.default.moveItem(at: file, to: aside)
+            problems.append(
+                "\(file.lastPathComponent), left by an older build, could not be read and was kept as \(aside.lastPathComponent).")
+            return nil
         }
-        return true
+    }
+
+    /// Fold in what an older build left: edits made while its server was out of reach, which
+    /// were only ever applied on top of the kept copy when read, and presses still waiting to
+    /// upload. The old files go only after everything they held is safely on disk here; if a
+    /// write fails they stay, and the next launch carries them over again.
+    private static func adoptLegacy(in dir: URL, queue: URL?, list: inout Saved, problems: inout [String]) {
+        let editsFile = dir.appendingPathComponent("edits.json")
+        var done: [URL] = []
+        var details: [SnipDetail] = []
+        var discarded: [String] = []
+        var merged = list
+
+        if let edits = legacy([LegacyEdit].self, at: editsFile, problems: &problems) {
+            done.append(editsFile)
+            for edit in edits {
+                guard let i = merged.snips.firstIndex(where: { $0.id == edit.snipID }) else { continue }
+                guard let update = edit.update else {
+                    merged.snips.remove(at: i)
+                    discarded.append(edit.snipID)
+                    continue
+                }
+                let date = edit.madeAt.flatMap { ISO8601DateFormatter().date(from: $0) } ?? Date()
+                let before = details.last { $0.id == edit.snipID } ?? rawDetail(edit.snipID, in: dir) ?? SnipDetail(row: merged.snips[i])
+                let changed = update.applied(to: before, at: date)
+                if changed.window != nil {
+                    details.removeAll { $0.id == changed.id }
+                    details.append(changed)
+                }
+                merged.snips[i] = row(merged.snips[i], from: changed)
+            }
+        }
+        if let queue, let queued = legacy([LegacyPending].self, at: queue, problems: &problems) {
+            done.append(queue)
+            for item in queued where !merged.snips.contains(where: { $0.id == item.request.id }) {
+                let media = item.title.map { SnipSummary.Media(title: $0, author: nil, episodeTitle: nil) }
+                merged.snips.insert(SnipSummary(pressed: item.request, media: media), at: 0)
+            }
+        }
+        guard !done.isEmpty else { return }
+
+        // The snips are usable this session either way.
+        list = merged
+        do {
+            for snip in details { try JSONFile.write(snip, to: detailFile(snip.id, in: dir)) }
+            try JSONFile.write(merged, to: listFile(in: dir))
+        } catch {
+            problems.append("Snips from an older build could not be saved yet and will be carried over again: \(error.localizedDescription)")
+            return
+        }
+        for id in discarded {
+            try? FileManager.default.removeItem(at: detailFile(id, in: dir))
+            removeAudio(id: id, in: dir)
+        }
+        for file in done { try? FileManager.default.removeItem(at: file) }
     }
 
     // MARK: Writing
 
     /// Keep a snip the moment the button is pressed. Newest first.
-    public func add(_ row: SnipSummary) {
+    public func add(_ row: SnipSummary) throws {
         guard !saved.snips.contains(where: { $0.id == row.id }) else { return }
-        saved.snips.insert(row, at: 0)
-        saveList()
+        var list = saved
+        list.snips.insert(row, at: 0)
+        try persist(list)
+        saved = list
     }
 
     /// Mark a snip as being worked on, or as failed with the reason.
-    public func setStatus(_ status: String, error: String? = nil, id: String, at date: Date = Date()) {
+    public func setStatus(_ status: String, error: String? = nil, id: String, at date: Date = Date()) throws {
         guard let i = saved.snips.firstIndex(where: { $0.id == id }) else { return }
-        saved.snips[i].status = status
-        saved.snips[i].error = error
-        saved.snips[i].updatedAt = SnipRequest.timestamp(date)
-        saveList()
+        var list = saved
+        list.snips[i].status = status
+        list.snips[i].error = error
+        list.snips[i].updatedAt = SnipRequest.timestamp(date)
+        try persist(list)
+        saved = list
+    }
+
+    /// Write a snip's transcript and its list row as one change: both, or neither. The journal
+    /// covers a crash in between; a write that fails puts the transcript back as it was.
+    private func commit(_ snip: SnipDetail, writingDetail: Bool, list: Saved) throws {
+        guard writingDetail else {
+            try persist(list)
+            saved = list
+            return
+        }
+        let (file, journal) = (detailFile(snip.id), Self.journalFile(in: dir))
+        let before = try? Data(contentsOf: file)
+        do {
+            try JSONFile.write(Journal(id: snip.id), to: journal)
+            try JSONFile.write(snip, to: file)
+            try JSONFile.write(list, to: Self.listFile(in: dir))
+        } catch {
+            if let before {
+                try? before.write(to: file, options: .atomic)
+            } else {
+                try? FileManager.default.removeItem(at: file)
+            }
+            try? FileManager.default.removeItem(at: journal)
+            throw Failure(message: "The snip could not be saved on this phone: \(error.localizedDescription)")
+        }
+        saved = list
+        try? FileManager.default.removeItem(at: journal)
     }
 
     /// Keep a snip with its transcript window, and bring its list row up to date. `trackStartS`
     /// says where the snip's audio file starts in its item, when that has just been worked out.
-    /// A snip discarded in the meantime stays discarded.
+    /// A snip discarded in the meantime stays discarded, and false is returned.
+    ///
+    /// Hand the window's audio to `keepAudio` first: audio of an older window is cleared here
+    /// only once the new window's audio is in place.
     @discardableResult
-    public func save(_ snip: SnipDetail, trackStartS: Double? = nil) -> Bool {
+    public func save(_ snip: SnipDetail, trackStartS: Double? = nil) throws -> Bool {
         guard let i = saved.snips.firstIndex(where: { $0.id == snip.id }) else { return false }
         var snip = snip
         // A note spoken while the snip was being transcribed is already on the row.
         if snip.note == nil { snip.note = saved.snips[i].note }
-        Self.write(snip, to: detailFile(snip.id))
-        Self.removeAudio(id: snip.id, in: dir, except: audioFile(snip))
-        saved.snips[i] = Self.row(saved.snips[i], from: snip)
-        if let trackStartS { saved.snips[i].file = SnipSummary.File(trackStartS: trackStartS) }
-        saveList()
+        var list = saved
+        list.snips[i] = Self.row(list.snips[i], from: snip)
+        if let trackStartS { list.snips[i].file = SnipSummary.File(trackStartS: trackStartS) }
+        try commit(snip, writingDetail: true, list: list)
+        if let current = audioFile(snip), FileManager.default.fileExists(atPath: current.path) {
+            Self.removeAudio(id: snip.id, in: dir, except: current)
+        }
         return true
     }
 
@@ -234,16 +409,20 @@ public actor SnipStore {
         let before = kept ?? SnipDetail(row: saved.snips[i])
         if let problem = change.problem(for: before) { throw Failure(message: problem) }
         let after = change.applied(to: before, at: date)
-        if kept != nil { Self.write(after, to: detailFile(id)) }
-        saved.snips[i] = Self.row(saved.snips[i], from: after)
-        saveList()
+        var list = saved
+        list.snips[i] = Self.row(list.snips[i], from: after)
+        try commit(after, writingDetail: kept != nil, list: list)
         return after
     }
 
-    /// Discard a snip, its transcript and its audio.
-    public func forget(id: String) {
-        saved.snips.removeAll { $0.id == id }
-        saveList()
+    /// Discard a snip, its transcript and its audio. The list goes first: if that cannot be
+    /// saved, nothing is deleted.
+    public func forget(id: String) throws {
+        guard saved.snips.contains(where: { $0.id == id }) else { return }
+        var list = saved
+        list.snips.removeAll { $0.id == id }
+        try persist(list)
+        saved = list
         try? FileManager.default.removeItem(at: detailFile(id))
         Self.removeAudio(id: id, in: dir)
     }
@@ -290,20 +469,33 @@ public actor SnipStore {
     }
 
     /// Take over an audio file that covers this snip's transcript window. The file is moved.
+    /// Audio already kept for that window is replaced in one step, and stays if the move fails;
+    /// the incoming file is then left where it was for the caller to deal with. nil, with the
+    /// incoming file removed, when the snip has been discarded or has no window.
     @discardableResult
-    public func keepAudio(at source: URL, for snip: SnipDetail) -> URL? {
+    public func keepAudio(at source: URL, for snip: SnipDetail) throws -> URL? {
         guard let file = audioFile(snip), row(id: snip.id) != nil else {
             try? FileManager.default.removeItem(at: source)
             return nil
         }
-        try? FileManager.default.removeItem(at: file)
+        // Bring the file into the snips' folder first, then rename it into place. A rename
+        // swaps the old audio for the new in one step, so there is never a moment with neither.
+        let staged = dir.appendingPathComponent("incoming-\(UUID().uuidString).m4a")
         do {
-            try FileManager.default.moveItem(at: source, to: file)
+            try FileManager.default.moveItem(at: source, to: staged)
         } catch {
-            try? FileManager.default.removeItem(at: source)
-            return nil
+            throw Failure(message: "The snip's audio could not be kept on this phone: \(error.localizedDescription)")
         }
-        Self.removeAudio(id: snip.id, in: dir, except: file)
+        guard rename(staged.path, file.path) == 0 else {
+            let reason = String(cString: strerror(errno))
+            // Hand the file back, so the caller still has it.
+            try? FileManager.default.moveItem(at: staged, to: source)
+            throw Failure(message: "The snip's audio could not be kept on this phone: \(reason)")
+        }
+        // When the saved snip already points at this window, audio of older windows has no use left.
+        if rawDetail(snip.id)?.window.map({ ($0.startS, $0.endS) }) ?? (-1, -1) == (snip.window?.startS ?? -2, snip.window?.endS ?? -2) {
+            Self.removeAudio(id: snip.id, in: dir, except: file)
+        }
         return file
     }
 }
