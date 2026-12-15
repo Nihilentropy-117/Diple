@@ -88,6 +88,105 @@ pub async fn extract_wav(src: &Path, start: f64, dur: f64, out: &Path, exact: bo
     run(c, "extract").await
 }
 
+pub struct SubtitleTrack {
+    /// Stream index within the file.
+    pub index: u32,
+    pub language: Option<String>,
+}
+
+/// The file's text subtitle track, if it has one: the track in `language` when several exist and
+/// one matches, otherwise the first. Chapter tracks are not subtitle streams and never match.
+pub async fn subtitle_track(path: &Path, language: Option<&str>) -> Result<Option<SubtitleTrack>> {
+    let out = Command::new("ffprobe")
+        .args([
+            "-v",
+            "error",
+            "-select_streams",
+            "s",
+            "-show_entries",
+            "stream=index,codec_name:stream_tags=language",
+            "-of",
+            "json",
+        ])
+        .arg(path)
+        .output()
+        .await
+        .context("run ffprobe")?;
+    if !out.status.success() {
+        bail!(
+            "ffprobe failed: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        );
+    }
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).context("read ffprobe output")?;
+    let mut tracks: Vec<SubtitleTrack> = v["streams"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|s| {
+            // Text formats only; picture subtitles (dvd_subtitle, hdmv_pgs) carry no words.
+            matches!(
+                s["codec_name"].as_str(),
+                Some("mov_text" | "subrip" | "webvtt" | "ass" | "ssa" | "text")
+            )
+        })
+        .filter_map(|s| {
+            Some(SubtitleTrack {
+                index: s["index"].as_u64()? as u32,
+                language: s["tags"]["language"]
+                    .as_str()
+                    .filter(|l| !l.is_empty() && *l != "und")
+                    .map(str::to_string),
+            })
+        })
+        .collect();
+    // Tags are ISO 639-2 ("eng") and the setting is usually 639-1 ("en"): a shared prefix is close enough.
+    let wanted = language.and_then(|want| {
+        tracks.iter().position(|t| {
+            t.language
+                .as_deref()
+                .is_some_and(|l| l.eq_ignore_ascii_case(want) || l.starts_with(want))
+        })
+    });
+    if tracks.is_empty() {
+        return Ok(None);
+    }
+    Ok(Some(tracks.swap_remove(wanted.unwrap_or(0))))
+}
+
+/// Write one subtitle stream out as SRT. Written to a temp name, then renamed into place.
+pub async fn extract_srt(src: &Path, stream: u32, out: &Path) -> Result<()> {
+    let tmp = out.with_extension("srt.part");
+    let mut c = Command::new("ffmpeg");
+    c.args(["-nostdin", "-hide_banner", "-loglevel", "error", "-y", "-i"])
+        .arg(src)
+        .args(["-map", &format!("0:{stream}"), "-c:s", "srt", "-f", "srt"])
+        .arg(&tmp);
+    if let Err(e) = run(c, "read subtitles").await {
+        let _ = tokio::fs::remove_file(&tmp).await;
+        return Err(e);
+    }
+    tokio::fs::rename(&tmp, out)
+        .await
+        .context("move subtitles into place")?;
+    Ok(())
+}
+
+/// Re-encode an extracted window for upload. FLAC is lossless and about half the size of WAV;
+/// MP3 at 48 kbit/s is a tenth, for windows too long to send any other way.
+pub async fn compress(src: &Path, out: &Path, lossy: bool) -> Result<()> {
+    let mut c = Command::new("ffmpeg");
+    c.args(["-nostdin", "-hide_banner", "-loglevel", "error", "-y", "-i"])
+        .arg(src);
+    if lossy {
+        c.args(["-c:a", "libmp3lame", "-b:a", "48k", "-f", "mp3"]);
+    } else {
+        c.args(["-c:a", "flac", "-f", "flac"]);
+    }
+    c.arg(out);
+    run(c, "compress").await
+}
+
 /// AAC clip of `[start, start + dur]`. Written to a temp name, then renamed into place.
 pub async fn cut_clip(
     src: &Path,

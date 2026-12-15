@@ -78,3 +78,32 @@ def test_endpoints_with_a_stub_model(monkeypatch):
 
     files = {"file": ("a.wav", io.BytesIO(b"RIFF"), "audio/wav")}
     assert client.post("/align", files=files, data={"text": "  "}).status_code == 400
+
+
+def test_a_model_outside_the_allow_list_is_refused(monkeypatch):
+    loaded = []
+    monkeypatch.setattr(worker, "_load", lambda name: loaded.append(name))
+    monkeypatch.setattr(worker, "ALLOWED_MODELS", {"small.en", "base.en"})
+    client = TestClient(worker.app)
+
+    files = {"file": ("a.wav", io.BytesIO(b"RIFF"), "audio/wav")}
+    r = client.post("/transcribe", files=files, data={"model": "someone/any-repo"})
+    assert r.status_code == 400 and "STT_ALLOWED_MODELS" in r.json()["detail"]
+    assert loaded == []
+
+
+def test_loading_a_model_evicts_the_least_recently_used(monkeypatch):
+    monkeypatch.setattr(worker, "_load", lambda name: object())
+    monkeypatch.setattr(worker, "ALLOWED_MODELS", {"small.en", "base.en", "tiny.en"})
+    monkeypatch.setattr(worker, "_models", worker.OrderedDict())
+
+    monkeypatch.setattr(worker, "MAX_LOADED", 1)
+    worker.get_model("small.en")
+    worker.get_model("base.en")
+    assert list(worker._models) == ["base.en"]
+
+    monkeypatch.setattr(worker, "MAX_LOADED", 2)
+    worker.get_model("small.en")
+    worker.get_model("base.en")  # now the most recently used
+    worker.get_model("tiny.en")
+    assert list(worker._models) == ["base.en", "tiny.en"]

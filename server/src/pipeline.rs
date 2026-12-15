@@ -17,7 +17,7 @@ use crate::{
     config::Config,
     db::Db,
     model::{Clip, FileRef, Media, Snip, Status, Window, Word},
-    sidecar, snap, stt,
+    sidecar, snap, stt, subs,
 };
 
 /// Breathing room so clips do not start or stop on a hard word edge.
@@ -192,33 +192,52 @@ async fn run(app: &Arc<App>, snip: &mut Snip) -> Result<()> {
         bail!("nothing to capture at {offset_s:.1}s");
     }
 
-    // 3-4. Extract and transcribe.
-    let exact = audio::exact_seek(&path, cfg.seek_mode);
-    tokio::fs::create_dir_all(cfg.tmp_dir()).await?;
-    let wav = cfg.tmp_dir().join(format!("{}.wav", snip.id));
-    audio::extract_wav(&path, win_start, win_end - win_start, &wav, exact).await?;
-    let result = stt::transcribe(cfg, &app.http, &cfg.stt_snip, &wav).await;
-    let _ = tokio::fs::remove_file(&wav).await;
-    let result = result?;
-
-    let mut words: Vec<Word> = result
-        .words
-        .into_iter()
-        .filter_map(|w| {
-            let text = w.word.trim().to_string();
-            (!text.is_empty() && w.end >= w.start).then(|| Word {
-                w: text,
-                s: round3(win_start + w.start),
-                e: round3(win_start + w.end),
-            })
-        })
-        .collect();
+    // 3-4. The words of the window: from the file's own subtitle track when it has one that
+    //      covers this stretch, otherwise extract the audio and transcribe it.
+    let embedded = if cfg.use_subtitles {
+        let sha256 = snip.file.as_ref().map(|f| f.sha256.clone()).unwrap_or_default();
+        match subs::words(cfg, &path, &sha256, win_start, win_end).await {
+            Ok(found) => found.filter(|(words, _)| !words.is_empty()),
+            Err(e) => {
+                tracing::warn!(id = %snip.id, "embedded subtitles unusable, transcribing instead: {e:#}");
+                None
+            }
+        }
+    } else {
+        None
+    };
+    let (mut words, language, source) = match embedded {
+        Some((words, language)) => (words, language, Some("subtitles".to_string())),
+        None => {
+            let exact = audio::exact_seek(&path, cfg.seek_mode);
+            tokio::fs::create_dir_all(cfg.tmp_dir()).await?;
+            let wav = cfg.tmp_dir().join(format!("{}.wav", snip.id));
+            audio::extract_wav(&path, win_start, win_end - win_start, &wav, exact).await?;
+            let result = stt::transcribe(cfg, &app.http, &cfg.stt_snip, &wav).await;
+            let _ = tokio::fs::remove_file(&wav).await;
+            let result = result?;
+            let words: Vec<Word> = result
+                .words
+                .into_iter()
+                .filter_map(|w| {
+                    let text = w.word.trim().to_string();
+                    (!text.is_empty() && w.end >= w.start).then(|| Word {
+                        w: text,
+                        s: round3(win_start + w.start),
+                        e: round3(win_start + w.end),
+                    })
+                })
+                .collect();
+            (words, result.language, None)
+        }
+    };
     words.sort_by(|a, b| a.s.total_cmp(&b.s));
     snap::drop_stutters(&mut words);
     snip.window = Some(Window {
         start_s: win_start,
         end_s: win_end,
-        language: result.language,
+        language,
+        source,
         words,
     });
     snip.pending_window = None;
@@ -284,7 +303,13 @@ pub async fn process(app: &Arc<App>, id: Uuid) {
         Err(e) => {
             snip.status = Status::Failed;
             snip.error = Some(format!("{e:#}"));
-            tracing::warn!(%id, attempt = snip.attempts, "snip failed: {e:#}");
+            if e.downcast_ref::<stt::Permanent>().is_some() {
+                // Trying again cannot help and may cost money: leave it for a manual retry.
+                snip.attempts = snip.attempts.max(app.cfg.max_attempts);
+                tracing::warn!(%id, "snip failed, will not be retried: {e:#}");
+            } else {
+                tracing::warn!(%id, attempt = snip.attempts, "snip failed: {e:#}");
+            }
         }
     }
 

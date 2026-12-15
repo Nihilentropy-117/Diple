@@ -9,8 +9,8 @@ This repo holds build phases 0 to 2: the contracts, the server core, and the iOS
 
 | Part | State |
 | --- | --- |
-| Snip service (Rust) | 22 unit tests pass, including search; review, extend and window audio run end to end. Run end to end against Audiobookshelf 2.39.0 with real Whisper (`base.en`, CPU) on synthesized speech, m4b and mp3. |
-| STT worker (Python) | 6 tests pass; used for the end-to-end runs above. |
+| Snip service (Rust) | 29 unit tests pass, including search; review, extend and window audio run end to end. Run end to end against Audiobookshelf 2.39.0 with real Whisper (`base.en`, CPU) on synthesized speech, m4b and mp3. |
+| STT worker (Python) | 8 tests pass; used for the end-to-end runs above. |
 | Contracts | OpenAPI validates; live API responses and real sidecar files validate against the schemas. |
 | iOS core logic (`DipleCore`) | 68 tests pass on Linux, plus 2 live tests against Audiobookshelf and the snip service. |
 | iOS app (`Diple` target: SwiftUI, AVPlayer, lock-screen controls) | Compiles on Xcode 26.6 in CI. **Never run on a device.** |
@@ -37,7 +37,7 @@ compose.yml    both containers; compose.gpu.yml adds the NVIDIA device
 
 1. The phone records the item, the playback position, and a UUID. It writes that to disk, then uploads it.
 2. The server asks Audiobookshelf which file that is, and finds the same file in its own mount.
-3. It transcribes a window around the press: `capture + 30` seconds before, 15 after.
+3. It transcribes a window around the press: `capture + 30` seconds before, 15 after. A file with an embedded subtitle track supplies the words itself.
 4. The start snaps back to the beginning of the sentence in progress at `press - capture`. The end runs forward to finish the sentence being spoken at the press.
 5. It cuts an AAC clip and writes everything to a sidecar beside the audio.
 
@@ -77,6 +77,20 @@ Check it without the app:
 DIPLE_URL=http://localhost:8787 DIPLE_TOKEN=... scripts/smoke.sh "Some Author/Some Book/book.m4b" 600
 ```
 
+### Embedded subtitles
+
+If the audio file carries a text subtitle track, the snip's words come from it and nothing is
+transcribed. This is the case for an M4B with a `mov_text` track made from an SRT or VTT:
+
+```sh
+ffmpeg -i book.m4b -i book.srt -map 0 -map 1 -c copy -c:s mov_text -metadata:s:s:0 language=eng out.m4b
+```
+
+- A cue times only its first and last word, so words inside a cue are spread across it by length. Snip edges that fall on a cue edge are exact; edges inside a long cue are approximate.
+- With several tracks, the one matching `DIPLE_STT_LANGUAGE` is used, otherwise the first.
+- If no cue covers the window around the press, or the track cannot be read, the window is transcribed as usual.
+- The track is read once per file and cached under `<data>/cache`. `SUBTITLES=off` in `.env` turns this off.
+
 ### Speech-to-text
 
 Defaults to `small.en` at `int8`, which fits a 2 GB card and runs on CPU. In testing, `base.en` on two
@@ -84,7 +98,9 @@ CPU cores took 7 to 11 seconds per snip at the default 45-second reach. `small.e
 
 - GPU: set `STT_CUDA=1` in `.env`, then `docker compose -f compose.yml -f compose.gpu.yml up -d --build`.
 - Another machine: run only the `stt` service there with its port published, and set `STT_URL` here.
+- The worker has no authentication. Publish its port only on a network you trust.
 - If the worker is down, snips fail and are retried every 5 minutes, up to 10 attempts. `POST /v1/snips/{id}/retry` resets that.
+- Failures that a retry cannot fix are not retried: a rejected API key, an unknown or disallowed model, a model without word timestamps. Fix the setting, then use the retry endpoint.
 
 #### Local or hosted, per job
 
@@ -102,9 +118,18 @@ STT_API_KEY=...
 ```
 
 A hosted model must return word timestamps (`response_format=verbose_json` with
-`timestamp_granularities[]=word`); a snip fails with a clear error if it does not. Hosted snips send
-the audio window around the press, about 90 seconds at the defaults, to that provider. A local model
-named per job is loaded beside `STT_MODEL` and stays in memory.
+`timestamp_granularities[]=word`); a snip fails with a clear error if it does not. If the model
+punctuates its text but not its timed words, as OpenAI's `whisper-1` does, the punctuation is copied
+onto the words so snips still end on sentences.
+
+Hosted snips send the audio window around the press, about 90 seconds at the defaults, to that
+provider. It is sent as FLAC, or as MP3 when the FLAC is over `STT_UPLOAD_MAX_MB` (default 24), which
+only happens with windows widened to many minutes.
+
+A local model named per job must be a Whisper name (no `/`) and must be listed in the worker's
+`STT_ALLOWED_MODELS`; the worker refuses any other name. The worker keeps `STT_MAX_LOADED` models in
+memory (default 1) and unloads the least recently used one to load another, so two jobs with
+different models swap on each change. Raise it only if the models fit in memory together.
 
 MP3 has no seek index, so the server decodes MP3s from the start to cut exactly. Long MP3s take
 longer per snip. `DIPLE_ACCURATE_SEEK=never` trades accuracy for speed.
@@ -124,7 +149,9 @@ All optional unless marked. Set them on the `diple` service.
 | `DIPLE_STT_SNIP_MODEL`, `DIPLE_STT_FILE_MODEL` | none | Model for that job; required when hosted |
 | `DIPLE_STT_API_BASE` | `https://openrouter.ai/api/v1` | OpenAI-compatible API for hosted jobs |
 | `DIPLE_STT_API_KEY` | none | Its key; required when any job is hosted |
+| `DIPLE_STT_UPLOAD_MAX_MB` | 24 | Largest upload the hosted API accepts; larger windows go as MP3 |
 | `DIPLE_STT_LANGUAGE` | auto | Force a language code |
+| `DIPLE_SUBTITLES` | `auto` | `auto` uses a subtitle track embedded in the file instead of transcribing; `off` always transcribes |
 | `DIPLE_CAPTURE_S` | 45 | Seconds before the press a snip aims to cover |
 | `DIPLE_LOOKBACK_EXTRA_S` / `DIPLE_LOOKAHEAD_S` | 30 / 15 | Extra context transcribed before and after |
 | `DIPLE_SIDECAR_MODE` | `beside` | `beside` or `central` |

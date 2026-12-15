@@ -255,6 +255,7 @@ mod tests {
                 start_s: 0.0,
                 end_s: 20.0,
                 language: None,
+                source: None,
                 words: vec![Word {
                     w: "outsideword".into(),
                     s: 15.0,

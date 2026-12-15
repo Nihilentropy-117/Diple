@@ -53,6 +53,12 @@ impl SttProfile {
             if !hosted_ready {
                 bail!("{key}=hosted needs DIPLE_STT_API_KEY");
             }
+        } else if let Some(m) = model.as_deref().filter(|m| m.contains('/')) {
+            // A hosted id left behind after switching back would make the worker fail every job.
+            bail!(
+                "DIPLE_STT_{purpose}_MODEL={m} looks like a hosted model id, but {key} is local: \
+                 use a Whisper name such as base.en, or leave it empty for the worker's STT_MODEL"
+            );
         }
         Ok(SttProfile { backend, model })
     }
@@ -79,7 +85,11 @@ pub struct Config {
     /// Transcription of whole files. Nothing uses it yet; it is parsed so the setting is checked now.
     pub stt_file: SttProfile,
     pub stt_timeout_s: u64,
+    /// Largest file a hosted endpoint accepts. Longer windows are sent as MP3 instead of FLAC.
+    pub stt_upload_max_mb: u64,
     pub stt_language: Option<String>,
+    /// Take the words from a subtitle track embedded in the file instead of transcribing.
+    pub use_subtitles: bool,
 
     pub capture_s: f64,
     pub lookback_extra_s: f64,
@@ -176,7 +186,13 @@ impl Config {
             stt_snip,
             stt_file,
             stt_timeout_s: num("DIPLE_STT_TIMEOUT_S", 900)?,
+            stt_upload_max_mb: num("DIPLE_STT_UPLOAD_MAX_MB", 24)?,
             stt_language: var("DIPLE_STT_LANGUAGE"),
+            use_subtitles: match var("DIPLE_SUBTITLES").as_deref() {
+                None | Some("auto") => true,
+                Some("off") => false,
+                Some(o) => bail!("DIPLE_SUBTITLES={o}: expected auto or off"),
+            },
             capture_s: num("DIPLE_CAPTURE_S", 45.0)?,
             lookback_extra_s: num("DIPLE_LOOKBACK_EXTRA_S", 30.0)?,
             lookahead_s: num("DIPLE_LOOKAHEAD_S", 15.0)?,
@@ -198,5 +214,29 @@ impl Config {
 
     pub fn tmp_dir(&self) -> PathBuf {
         self.data_dir.join("tmp")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // One test, because the environment is shared between test threads.
+    #[test]
+    fn stt_profiles_are_checked() {
+        let set = |k: &str, v: &str| unsafe { env::set_var(k, v) };
+        set("DIPLE_STT_T_BACKEND", "local");
+        set("DIPLE_STT_T_MODEL", "base.en");
+        let p = SttProfile::from_env("T", false).unwrap();
+        assert_eq!(p.model.as_deref(), Some("base.en"));
+
+        // A hosted id left in place after switching back to local.
+        set("DIPLE_STT_T_MODEL", "microsoft/mai-transcribe-2.5");
+        let err = SttProfile::from_env("T", true).unwrap_err().to_string();
+        assert!(err.contains("looks like a hosted model id"), "{err}");
+
+        set("DIPLE_STT_T_BACKEND", "hosted");
+        assert!(SttProfile::from_env("T", true).is_ok());
+        assert!(SttProfile::from_env("T", false).is_err());
     }
 }

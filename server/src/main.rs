@@ -8,6 +8,7 @@ mod pipeline;
 mod sidecar;
 mod snap;
 mod stt;
+mod subs;
 
 use std::sync::Arc;
 

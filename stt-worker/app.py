@@ -5,11 +5,13 @@ Stateless. Point any number of snip services at it; run it wherever the best har
 
 from __future__ import annotations
 
+import gc
 import logging
 import os
 import shutil
 import tempfile
 import threading
+from collections import OrderedDict
 
 from fastapi import FastAPI, File, Form, HTTPException, UploadFile
 
@@ -24,29 +26,56 @@ COMPUTE_TYPE = os.getenv("STT_COMPUTE_TYPE", "default")  # int8 suits small GPUs
 BEAM_SIZE = int(os.getenv("STT_BEAM_SIZE", "5"))
 VAD = os.getenv("STT_VAD", "1") not in ("0", "false", "no")
 CPU_THREADS = int(os.getenv("STT_CPU_THREADS", "0"))  # 0 lets the library decide
+# Models a request may name besides STT_MODEL. Anything else is refused: a name is also a
+# Hugging Face repo id or a path, and this service has no authentication.
+ALLOWED_MODELS = {MODEL_NAME} | {m.strip() for m in os.getenv("STT_ALLOWED_MODELS", "").split(",") if m.strip()}
+# How many models stay loaded. 1 suits a 2 GB card; the least recently used one is dropped first.
+MAX_LOADED = max(1, int(os.getenv("STT_MAX_LOADED", "1")))
 
 app = FastAPI(title="Diple STT worker", version="0.1.0")
 
-_models: dict = {}  # name -> loaded model; a request may name one other than the default
-_load_lock = threading.Lock()
-_run_lock = threading.Lock()  # one job at a time keeps a 2 GB card from running out of memory
+_models: OrderedDict = OrderedDict()  # name -> loaded model, least recently used first
+# One job at a time, loading included, keeps a 2 GB card from running out of memory.
+_run_lock = threading.Lock()
+
+
+def resolve_model(name: str | None) -> str:
+    """The model a request gets, or 400 when it names one this worker was not told to serve."""
+    name = (name or "").strip() or MODEL_NAME
+    if name not in ALLOWED_MODELS:
+        raise HTTPException(
+            status_code=400,
+            detail=f"model {name!r} is not allowed here; add it to STT_ALLOWED_MODELS on the STT worker "
+            f"(allowed: {', '.join(sorted(ALLOWED_MODELS))})",
+        )
+    return name
+
+
+def _load(name: str):
+    from faster_whisper import WhisperModel
+
+    log.info("loading model %s (device=%s, compute=%s)", name, DEVICE, COMPUTE_TYPE)
+    return WhisperModel(name, device=DEVICE, compute_type=COMPUTE_TYPE, cpu_threads=CPU_THREADS)
 
 
 def get_model(name: str | None = None):
-    name = name or MODEL_NAME
-    if name not in _models:
-        with _load_lock:
-            if name not in _models:
-                from faster_whisper import WhisperModel
-
-                log.info("loading model %s (device=%s, compute=%s)", name, DEVICE, COMPUTE_TYPE)
-                _models[name] = WhisperModel(name, device=DEVICE, compute_type=COMPUTE_TYPE, cpu_threads=CPU_THREADS)
+    """Call with _run_lock held: a load must never overlap a running job or another load."""
+    name = resolve_model(name)
+    if name in _models:
+        _models.move_to_end(name)
+        return _models[name]
+    while len(_models) >= MAX_LOADED:
+        old, model = _models.popitem(last=False)
+        log.info("unloading model %s to make room for %s", old, name)
+        del model
+        gc.collect()  # frees the memory now, before the next model asks for it
+    _models[name] = _load(name)
     return _models[name]
 
 
 def transcribe_file(path: str, language: str | None, prompt: str | None, model_name: str | None = None) -> dict:
-    model = get_model(model_name)
     with _run_lock:
+        model = get_model(model_name)
         segments, info = model.transcribe(
             path,
             language=language or None,
@@ -86,7 +115,7 @@ def _save(upload: UploadFile) -> str:
 
 @app.get("/healthz")
 def healthz():
-    return {"ok": True, "model": MODEL_NAME, "loaded": sorted(_models)}
+    return {"ok": True, "model": MODEL_NAME, "allowed": sorted(ALLOWED_MODELS), "loaded": list(_models)}
 
 
 @app.post("/transcribe")
@@ -98,11 +127,15 @@ def transcribe(
 ):
     """Audio in, words with start/end times (seconds from the start of the upload) out.
 
-    `model` picks a Whisper model other than STT_MODEL for this request; it stays loaded afterwards.
+    `model` picks a model other than STT_MODEL for this request. It must be listed in
+    STT_ALLOWED_MODELS, and it replaces the least recently used loaded model.
     """
+    model = resolve_model(model)
     path = _save(file)
     try:
         return transcribe_file(path, language, prompt, model)
+    except HTTPException:
+        raise
     except Exception as e:  # surface decode/model errors to the caller instead of a bare 500
         log.exception("transcribe failed")
         raise HTTPException(status_code=422, detail=f"transcription failed: {e}") from e

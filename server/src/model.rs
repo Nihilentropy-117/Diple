@@ -91,6 +91,9 @@ pub struct Window {
     pub end_s: f64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub language: Option<String>,
+    /// `subtitles` when the words came from the file's own subtitle track. Absent for speech-to-text.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
     pub words: Vec<Word>,
 }
 

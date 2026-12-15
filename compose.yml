@@ -23,6 +23,9 @@ services:
       DIPLE_STT_FILE_MODEL: ${STT_FILE_MODEL:-}
       DIPLE_STT_API_BASE: ${STT_API_BASE:-https://openrouter.ai/api/v1}
       DIPLE_STT_API_KEY: ${STT_API_KEY:-}
+      DIPLE_STT_UPLOAD_MAX_MB: ${STT_UPLOAD_MAX_MB:-24}
+      # auto: use a subtitle track embedded in the file instead of transcribing. off: always transcribe.
+      DIPLE_SUBTITLES: ${SUBTITLES:-auto}
       DIPLE_CAPTURE_S: ${CAPTURE_S:-45}
     volumes:
       - ./data/diple:/data
@@ -43,6 +46,9 @@ services:
       STT_MODEL: ${STT_MODEL:-small.en}
       STT_DEVICE: ${STT_DEVICE:-auto}
       STT_COMPUTE_TYPE: ${STT_COMPUTE_TYPE:-int8}
+      # Models a job may name besides STT_MODEL, and how many stay loaded at once.
+      STT_ALLOWED_MODELS: ${STT_ALLOWED_MODELS:-}
+      STT_MAX_LOADED: ${STT_MAX_LOADED:-1}
     volumes:
       # Downloaded models are a cache: a named volume is fine.
       - stt-models:/models
