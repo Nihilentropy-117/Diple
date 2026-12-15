@@ -20,7 +20,7 @@
     <key>NSMicrophoneUsageDescription</key>
     <string>Diple records a short spoken note after you snip.</string>
     <key>NSSpeechRecognitionUsageDescription</key>
-    <string>Diple turns your spoken note into text on this phone.</string>
+    <string>Diple turns your spoken notes, and the audio you snip, into text on this phone.</string>
     <!-- Only standard HTTPS/TLS is used, so no export-compliance paperwork. -->
     <key>ITSAppUsesNonExemptEncryption</key>
     <false/>

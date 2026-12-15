@@ -25,6 +25,11 @@ final class AppModel: ObservableObject {
     @Published var dipleToken: String {
         didSet { Keychain.set(dipleToken, for: "diple-token") }
     }
+    @Published var openAIKey: String {
+        didSet { Keychain.set(openAIKey, for: "openai-key") }
+    }
+    /// Ids of snips the phone is transcribing right now.
+    @Published private(set) var transcribing: Set<String> = []
     /// Snips made on this phone that the server does not have yet.
     @Published private(set) var pending: [PendingSnip] = []
     /// The last library listing that loaded, from the network or from disk.
@@ -68,6 +73,7 @@ final class AppModel: ObservableObject {
         settings = loaded ?? AppSettings()
         absToken = Keychain.get("abs-token")
         dipleToken = Keychain.get("diple-token")
+        openAIKey = Keychain.get("openai-key")
         positions =
             defaults.data(forKey: Self.positionsKey).flatMap { try? JSONDecoder().decode([String: LocalPosition].self, from: $0) } ?? [:]
         lastPlayed =
@@ -321,18 +327,94 @@ final class AppModel: ObservableObject {
             itemID: info.itemID, episodeID: info.episodeID, position: position, capture: settings.captureSeconds)
         let wantsNote = settings.dictateNote && !dictation.isListening
         let wasPlaying = player.isPlaying
+        let job = transcriptionJob(for: info, at: position)
         show("Snipped at \(formatTime(position))")
         Task {
             // On disk first, then the network: a snip is never only in memory.
-            // One that is waiting for its spoken note is held back from upload until the note is in.
-            await queue.add(PendingSnip(request: request, title: info.title, awaitingNote: wantsNote))
+            // One that is waiting for its spoken note or its transcript is held back from upload.
+            let held = wantsNote || job != nil
+            await queue.add(PendingSnip(request: request, title: info.title, awaitingNote: held))
             pending = await queue.pending
+            var note: String?
             if wantsNote {
-                let note = await takeNote(resume: wasPlaying)
+                note = await takeNote(resume: wasPlaying)
+            }
+            if let job {
+                transcribing.insert(request.id)
+                if let made = await transcribe(job) {
+                    await queue.setTranscript(id: request.id, window: made.window, quote: made.quote)
+                }
+                transcribing.remove(request.id)
+            }
+            if held {
                 await queue.setNote(id: request.id, note: note)
                 pending = await queue.pending
             }
             await flush()
+        }
+    }
+
+    // MARK: Transcribing from the phone
+
+    /// One stretch of a downloaded file to turn into words, and who does it.
+    private struct TranscriptionJob {
+        let file: URL
+        let plan: SnipWindowPlan
+        let mode: SnipTranscription
+    }
+
+    /// The OpenAI-compatible server typed into Settings, when there is one.
+    var openAI: OpenAITranscriber? {
+        OpenAITranscriber(address: settings.openAIAddress, key: openAIKey, model: settings.openAIModel)
+    }
+
+    /// What the phone should transcribe for a press, or nil to leave the words to the Diple server:
+    /// when that is the setting, when the item is streamed rather than downloaded, or when the
+    /// chosen recognizer has not been set up.
+    private func transcriptionJob(for info: NowPlaying, at position: Double) -> TranscriptionJob? {
+        let mode = settings.transcription
+        switch mode {
+        case .server: return nil
+        case .openAI: guard openAI != nil else { return nil }
+        case .localHigh, .localLow: guard SnipTranscriber.isAuthorized else { return nil }
+        }
+        guard let tracks = downloads.localTracks(key: info.key),
+            let plan = SnipWindowPlan(position: position, tracks: tracks.map(\.track), capture: settings.captureSeconds),
+            tracks.indices.contains(plan.trackIndex)
+        else { return nil }
+        return TranscriptionJob(file: tracks[plan.trackIndex].url, plan: plan, mode: mode)
+    }
+
+    /// Words for the window, and the quote they give. Any failure means the Diple server transcribes.
+    private func transcribe(_ job: TranscriptionJob) async -> (window: SnipRequest.Window, quote: String?)? {
+        do {
+            let clip = try await SnipTranscriber.exportWindow(from: job.file, start: job.plan.startS, end: job.plan.endS)
+            defer { try? FileManager.default.removeItem(at: clip) }
+            let words: [TranscriptWord]
+            var language = SnipTranscriber.language
+            switch job.mode {
+            case .localHigh:
+                guard #available(iOS 26.0, *) else { return nil }
+                words = try await SnipTranscriber.transcribeHigh(file: clip)
+            case .localLow:
+                words = try await SnipTranscriber.transcribeLow(file: clip)
+            case .openAI:
+                guard let openAI else { return nil }
+                words = try await openAI.transcribe(audio: try Data(contentsOf: clip), fileName: "window.m4a", mime: "audio/mp4")
+                language = nil
+            case .server:
+                return nil
+            }
+            // Silence and a recognizer that heard nothing look alike; let the server have a go.
+            guard !words.isEmpty else { return nil }
+            let window = job.plan.window(words: words, language: language)
+            let quote = Transcript.select(window.words, press: job.plan.offsetS, capture: job.plan.captureS)?.text
+            return (window, quote)
+        } catch {
+            let reason =
+                (error as? SnipTranscriber.Failure)?.message ?? (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+            show("Not transcribed here, the Diple server will do it: \(reason)")
+            return nil
         }
     }
 

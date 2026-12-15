@@ -9,16 +9,17 @@ This repo holds build phases 0 to 2: the contracts, the server core, and the iOS
 
 | Part | State |
 | --- | --- |
-| Snip service (Rust) | 29 unit tests pass, including search; review, extend and window audio run end to end. Run end to end against Audiobookshelf 2.39.0 with real Whisper (`base.en`, CPU) on synthesized speech, m4b and mp3. |
+| Snip service (Rust) | 32 unit tests pass, including search; review, extend and window audio run end to end. Run end to end against Audiobookshelf 2.39.0 with real Whisper (`base.en`, CPU) on synthesized speech, m4b and mp3. |
 | STT worker (Python) | 8 tests pass; used for the end-to-end runs above. |
 | Contracts | OpenAPI validates; live API responses and real sidecar files validate against the schemas. |
-| iOS core logic (`DipleCore`) | 68 tests pass on Linux, plus 2 live tests against Audiobookshelf and the snip service. |
+| iOS core logic (`DipleCore`) | 82 tests pass on Linux, plus 2 live tests against Audiobookshelf and the snip service. |
 | iOS app (`Diple` target: SwiftUI, AVPlayer, lock-screen controls) | Compiles on Xcode 26.6 in CI. **Never run on a device.** |
 | Search, export formats, held-snip queue, note endpointing (`DipleCore`) | Covered by the unit tests above. Search was not run against a live server from the app. |
 | Offline snip copy, queued edits, the phone's version of the server's transcript correction (`DipleCore`) | Covered by the unit tests above. Never run against a live server. |
 | Offline Snips list, review and export; sync with the server (app screens) | **Not compiled yet, never run.** Needs a `[build]` commit on `main`, then the phone. |
 | Search bar, export sheet, note box, spoken notes (app screens) | **Not compiled yet, never run.** The next `[build]` commit on `main` compiles them. Saving a folder into Files, the microphone with the phone locked, and Bluetooth hands-free all need the phone. See the checklist below. |
 | Docker images and compose files | **Never built.** No Docker daemon was available. The same code ran directly on the host. |
+| Transcribing from the phone: Apple's on-device recognizers, an OpenAI-compatible server, the Settings menu | Core logic is covered by the unit tests above. The server's handling of a phone-made transcript has 3 unit tests and ran end to end with hand-written words on an MP3, with no STT worker running. The recognizers themselves **were never run**: they need the phone. |
 | GPU transcription | **Not run.** CPU only. |
 | Steering-wheel buttons, CarPlay, Bluetooth | **Not run.** Needs the phone and the truck. See the checklist below. |
 
@@ -40,6 +41,22 @@ compose.yml    both containers; compose.gpu.yml adds the NVIDIA device
 3. It transcribes a window around the press: `capture + 30` seconds before, 15 after. A file with an embedded subtitle track supplies the words itself.
 4. The start snaps back to the beginning of the sentence in progress at `press - capture`. The end runs forward to finish the sentence being spoken at the press.
 5. It cuts an AAC clip and writes everything to a sidecar beside the audio.
+
+The phone can make the words itself instead of step 3. Settings, Transcription offers four choices:
+
+| Choice | Who transcribes |
+| --- | --- |
+| Local (high quality) | Apple's long-form on-device model. Needs iOS 26 and a supported iPhone and language. |
+| Local (low quality) | Apple's older on-device recognizer. Weaker punctuation, so more snips are cut at pauses. |
+| Remote (Diple server) | The server, as above. The default. |
+| Remote (OpenAI server) | Any OpenAI-compatible `/audio/transcriptions` endpoint, called from the phone. It must return word timestamps. |
+
+Choices the phone cannot use are greyed out, with the reason below the menu. With any choice but the
+Diple server, the phone cuts the same window out of its downloaded copy, transcribes it, and sends
+the words with the snip; the server snaps and cuts from them and runs no speech-to-text. The Diple
+server is still what cuts the clip and stores the snip. Until it is reachable the snip waits on the
+phone, showing the quote the phone heard. Items that are streamed rather than downloaded, and
+anything the phone fails on, are transcribed by the server as before.
 
 Storage, per audio file:
 
@@ -234,7 +251,7 @@ Do these in order the first time the app makes sound. They answer the open CarPl
 See `contracts/openapi.yaml`. The short version:
 
 ```
-POST   /v1/snips              {source: {abs_item_id, abs_episode_id} | {path}, position_s, id?, capture_s?}
+POST   /v1/snips              {source: {abs_item_id, abs_episode_id} | {path}, position_s, id?, capture_s?, window?}   window: words the client transcribed itself
 GET    /v1/snips              ?item=&episode=&status=&reviewed=&q=&limit=&offset=
 GET    /v1/snips/{id}         full snip, with transcript window
 PATCH  /v1/snips/{id}         {note?, start_s?, end_s?, text?, reviewed?}

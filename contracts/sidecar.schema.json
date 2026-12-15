@@ -83,6 +83,7 @@
             "start_s": { "type": "number" },
             "end_s": { "type": "number" },
             "language": { "type": "string" },
+            "source": { "type": "string" },
             "words": { "type": "array", "items": { "$ref": "#/$defs/word" } }
           }
         },

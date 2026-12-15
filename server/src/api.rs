@@ -141,6 +141,11 @@ async fn create(
             return Ok((StatusCode::OK, Json(existing.summary())));
         }
     }
+    let window = body
+        .window
+        .map(|w| w.into_window())
+        .transpose()
+        .map_err(ApiError::BadRequest)?;
     let now = OffsetDateTime::now_utc();
     let snip = Snip {
         id: body.id.unwrap_or_else(Uuid::new_v4),
@@ -158,7 +163,7 @@ async fn create(
         start_s: None,
         end_s: None,
         text: None,
-        window: None,
+        window,
         clip: None,
         reviewed_at: None,
         text_edited: false,
@@ -166,7 +171,7 @@ async fn create(
     };
     app.db.upsert(&snip)?;
     app.enqueue(snip.id);
-    Ok((StatusCode::ACCEPTED, Json(snip)))
+    Ok((StatusCode::ACCEPTED, Json(snip.summary())))
 }
 
 #[derive(Deserialize, Default)]

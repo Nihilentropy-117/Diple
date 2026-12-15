@@ -371,9 +371,32 @@ public struct SnipRequest: Codable, Equatable, Sendable {
     public var pressedAt: String
     public var captureS: Double?
     public var note: String?
+    /// Words the phone transcribed itself. The server uses them instead of its own speech-to-text.
+    public var window: Window?
+
+    /// A transcript made from the phone. Times are seconds on the audio file's timeline.
+    public struct Window: Codable, Equatable, Sendable {
+        public var startS: Double
+        public var endS: Double
+        public var language: String?
+        public var words: [TranscriptWord]
+
+        enum CodingKeys: String, CodingKey {
+            case language, words
+            case startS = "start_s"
+            case endS = "end_s"
+        }
+
+        public init(startS: Double, endS: Double, language: String? = nil, words: [TranscriptWord]) {
+            self.startS = startS
+            self.endS = endS
+            self.language = language
+            self.words = words
+        }
+    }
 
     enum CodingKeys: String, CodingKey {
-        case id, source, note
+        case id, source, note, window
         case positionS = "position_s"
         case pressedAt = "pressed_at"
         case captureS = "capture_s"

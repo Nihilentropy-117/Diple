@@ -91,7 +91,8 @@ pub struct Window {
     pub end_s: f64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub language: Option<String>,
-    /// `subtitles` when the words came from the file's own subtitle track. Absent for speech-to-text.
+    /// `subtitles` when the words came from the file's own subtitle track, `phone` when the phone
+    /// that made the snip transcribed them. Absent for the server's speech-to-text.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source: Option<String>,
     pub words: Vec<Word>,
@@ -205,6 +206,59 @@ pub struct CreateSnip {
     pub capture_s: Option<f64>,
     #[serde(default)]
     pub note: Option<String>,
+    /// Words the client transcribed itself. The server snaps and cuts from these and skips its own
+    /// speech-to-text.
+    #[serde(default)]
+    pub window: Option<ClientWindow>,
+}
+
+/// A transcript made on the phone. Times are seconds on the audio file's timeline, as in `Window`.
+#[derive(Deserialize, Debug)]
+pub struct ClientWindow {
+    pub start_s: f64,
+    pub end_s: f64,
+    #[serde(default)]
+    pub language: Option<String>,
+    pub words: Vec<Word>,
+}
+
+/// `Window::source` for words the phone supplied.
+pub const SOURCE_PHONE: &str = "phone";
+
+impl ClientWindow {
+    /// The stored form, or why the window cannot be used.
+    pub fn into_window(self) -> Result<Window, String> {
+        const MAX_SPAN_S: f64 = 1800.0;
+        const MAX_WORDS: usize = 20_000;
+        let ok = |v: f64| v.is_finite() && v >= 0.0;
+        if !ok(self.start_s) || !ok(self.end_s) || self.end_s <= self.start_s {
+            return Err("window needs start_s before end_s, both non-negative".into());
+        }
+        if self.end_s - self.start_s > MAX_SPAN_S {
+            return Err(format!("window may span at most {MAX_SPAN_S} seconds"));
+        }
+        if self.words.len() > MAX_WORDS {
+            return Err(format!("window may hold at most {MAX_WORDS} words"));
+        }
+        if self.words.iter().any(|w| !ok(w.s) || !ok(w.e) || w.e < w.s) {
+            return Err("every word needs s and e, non-negative, with s not after e".into());
+        }
+        let words = self
+            .words
+            .into_iter()
+            .filter_map(|w| {
+                let text = w.w.trim().to_string();
+                (!text.is_empty()).then_some(Word { w: text, s: w.s, e: w.e })
+            })
+            .collect();
+        Ok(Window {
+            start_s: self.start_s,
+            end_s: self.end_s,
+            language: self.language.filter(|l| !l.trim().is_empty()),
+            source: Some(SOURCE_PHONE.to_string()),
+            words,
+        })
+    }
 }
 
 #[derive(Deserialize, Debug, Default)]
@@ -238,4 +292,49 @@ where
     T: Deserialize<'de>,
 {
     Option::<T>::deserialize(d).map(Some)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn create(json: &str) -> CreateSnip {
+        serde_json::from_str(json).unwrap()
+    }
+
+    #[test]
+    fn phone_window_is_kept_and_marked() {
+        let body = create(
+            r#"{"source":{"abs_item_id":"li_1"},"position_s":100,
+                "window":{"start_s":25,"end_s":115,"language":"en",
+                          "words":[{"w":" Hello","s":26.0,"e":26.4},{"w":"  ","s":26.4,"e":26.5},{"w":"there.","s":26.5,"e":27.0}]}}"#,
+        );
+        let w = body.window.unwrap().into_window().unwrap();
+        assert_eq!(w.source.as_deref(), Some(SOURCE_PHONE));
+        assert_eq!(w.language.as_deref(), Some("en"));
+        assert_eq!((w.start_s, w.end_s), (25.0, 115.0));
+        let words: Vec<&str> = w.words.iter().map(|x| x.w.as_str()).collect();
+        assert_eq!(words, ["Hello", "there."]);
+    }
+
+    #[test]
+    fn a_request_without_a_window_still_parses() {
+        assert!(create(r#"{"source":{"abs_item_id":"li_1"},"position_s":100}"#).window.is_none());
+    }
+
+    #[test]
+    fn bad_phone_windows_are_refused() {
+        for window in [
+            r#"{"start_s":50,"end_s":40,"words":[]}"#,
+            r#"{"start_s":-1,"end_s":40,"words":[]}"#,
+            r#"{"start_s":0,"end_s":4000,"words":[]}"#,
+            r#"{"start_s":0,"end_s":40,"words":[{"w":"a","s":3,"e":2}]}"#,
+            r#"{"start_s":0,"end_s":40,"words":[{"w":"a","s":-3,"e":2}]}"#,
+        ] {
+            let body = create(&format!(
+                r#"{{"source":{{"abs_item_id":"li_1"}},"position_s":100,"window":{window}}}"#
+            ));
+            assert!(body.window.unwrap().into_window().is_err(), "{window}");
+        }
+    }
 }

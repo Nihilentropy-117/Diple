@@ -16,7 +16,7 @@ use crate::{
     abs, audio,
     config::Config,
     db::Db,
-    model::{Clip, FileRef, Media, Snip, Status, Window, Word},
+    model::{Clip, FileRef, Media, SOURCE_PHONE, Snip, Status, Window, Word},
     sidecar, snap, stt, subs,
 };
 
@@ -179,10 +179,18 @@ async fn run(app: &Arc<App>, snip: &mut Snip) -> Result<()> {
 
     // 2. Window to transcribe: the capture span plus context on both sides.
     //    A requested wider window replaces the default one; it is transcribed whole, never stitched.
+    //    Words the phone sent with the snip stand in for all of that, until a wider window is asked for.
     let capture = snip.capture_s;
-    let (win_start, win_end) = match snip.pending_window {
-        Some(w) => (w.start_s.max(0.0), w.end_s.min(duration_s)),
-        None => (
+    let supplied = match (&snip.pending_window, &snip.window) {
+        (None, Some(w)) if w.source.as_deref() == Some(SOURCE_PHONE) && w.start_s < duration_s => {
+            Some(w.clone())
+        }
+        _ => None,
+    };
+    let (win_start, win_end) = match (&supplied, snip.pending_window) {
+        (Some(w), _) => (w.start_s, w.end_s.min(duration_s)),
+        (None, Some(w)) => (w.start_s.max(0.0), w.end_s.min(duration_s)),
+        (None, None) => (
             (offset_s - capture - cfg.lookback_extra_s).max(0.0),
             (offset_s + cfg.lookahead_s).min(duration_s),
         ),
@@ -194,7 +202,9 @@ async fn run(app: &Arc<App>, snip: &mut Snip) -> Result<()> {
 
     // 3-4. The words of the window: from the file's own subtitle track when it has one that
     //      covers this stretch, otherwise extract the audio and transcribe it.
-    let embedded = if cfg.use_subtitles {
+    let embedded = if supplied.is_some() {
+        None
+    } else if cfg.use_subtitles {
         let sha256 = snip.file.as_ref().map(|f| f.sha256.clone()).unwrap_or_default();
         match subs::words(cfg, &path, &sha256, win_start, win_end).await {
             Ok(found) => found.filter(|(words, _)| !words.is_empty()),
@@ -206,9 +216,13 @@ async fn run(app: &Arc<App>, snip: &mut Snip) -> Result<()> {
     } else {
         None
     };
-    let (mut words, language, source) = match embedded {
-        Some((words, language)) => (words, language, Some("subtitles".to_string())),
-        None => {
+    let (mut words, language, source) = match (supplied, embedded) {
+        (Some(w), _) => {
+            let words = w.words.into_iter().filter(|x| x.s < duration_s + 1.0).collect();
+            (words, w.language, w.source)
+        }
+        (None, Some((words, language))) => (words, language, Some("subtitles".to_string())),
+        (None, None) => {
             let exact = audio::exact_seek(&path, cfg.seek_mode);
             tokio::fs::create_dir_all(cfg.tmp_dir()).await?;
             let wav = cfg.tmp_dir().join(format!("{}.wav", snip.id));
