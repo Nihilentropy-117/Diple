@@ -18,7 +18,7 @@ struct RootView: View {
             NavigationStack { SnipsView() }
                 .withMiniPlayer()
                 .tabItem { Label("Snips", systemImage: "bookmark") }
-                .badge(model.pending.count)
+                .badge(model.unfinishedSnipCount)
 
             NavigationStack { SettingsView() }
                 .tabItem { Label("Settings", systemImage: "gearshape") }

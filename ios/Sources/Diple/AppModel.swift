@@ -47,6 +47,8 @@ final class AppModel: ObservableObject {
     private let store: LibraryStore
     /// Every snip, with its transcript and audio. The phone holds the only copy.
     private let snipStore: SnipStore
+    /// How many snips are not transcribed yet: waiting, in progress, or failed.
+    @Published private(set) var unfinishedSnipCount = 0
     /// Downloads that snips still waiting to be transcribed will be cut from.
     private var unfinishedKeys: Set<String> = []
     private var retryingSnips = false
@@ -339,6 +341,7 @@ final class AppModel: ObservableObject {
             waiting.compactMap { row in
                 row.source.map { mediaKey(itemID: $0.absItemID, episodeID: $0.absEpisodeID) }
             })
+        unfinishedSnipCount = waiting.count
         snipRevision += 1
     }
 
@@ -346,7 +349,7 @@ final class AppModel: ObservableObject {
     private static func reason(_ error: Error) -> String {
         let text =
             (error as? SnipTranscriber.Failure)?.message ?? (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
-        return text.prefix(1).uppercased() + text.dropFirst()
+        return text.prefix(1).uppercased() + String(text.dropFirst())
     }
 
     /// The OpenAI-compatible server typed into Settings, when there is one.
