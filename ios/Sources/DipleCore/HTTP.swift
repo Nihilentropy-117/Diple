@@ -91,6 +91,7 @@ struct HTTP: Sendable {
         let (data, status): (Data, Int) = try await withCheckedThrowingContinuation { cont in
             let task = session.dataTask(with: req) { data, response, error in
                 if let error {
+                    AppLog.note("http", "\(Self.label(req)) did not get through: \(error.localizedDescription)")
                     cont.resume(throwing: APIError.transport(error.localizedDescription))
                 } else if let http = response as? HTTPURLResponse {
                     cont.resume(returning: (data ?? Data(), http.statusCode))
@@ -105,9 +106,15 @@ struct HTTP: Sendable {
             if let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any], let e = obj["error"] as? String {
                 message = e
             }
+            AppLog.note("http", "\(Self.label(req)) answered \(status): \(message.prefix(200))")
             throw APIError.http(status: status, message: message)
         }
         return (data, status)
+    }
+
+    /// A request as the log names it: the method and the path. Never the query, which can carry a token.
+    static func label(_ req: URLRequest) -> String {
+        "\(req.httpMethod ?? "GET") \(req.url?.path ?? "?")"
     }
 
     func get<T: Decodable>(
@@ -119,6 +126,7 @@ struct HTTP: Sendable {
         do {
             return try JSONDecoder().decode(T.self, from: data)
         } catch {
+            AppLog.note("http", "\(Self.label(req)) sent something unreadable: \(String(describing: error).prefix(400))")
             throw APIError.decoding(String(describing: error))
         }
     }

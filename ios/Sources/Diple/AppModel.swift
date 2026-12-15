@@ -77,6 +77,7 @@ final class AppModel: ObservableObject {
             defaults.data(forKey: Self.lastPlayedKey).flatMap { try? JSONDecoder().decode([String: Date].self, from: $0) } ?? [:]
 
         let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        AppLog.shared.start(file: support.appendingPathComponent("log.txt"))
         store = LibraryStore(directory: support.appendingPathComponent("Library", isDirectory: true))
         snipStore = SnipStore(
             directory: support.appendingPathComponent("Snips", isDirectory: true),
@@ -84,6 +85,11 @@ final class AppModel: ObservableObject {
         library = store.loadSnapshot()
 
         player.settings = settings
+        let bundle = Bundle.main.infoDictionary
+        AppLog.note(
+            "app",
+            "opened, version \(bundle?["CFBundleShortVersionString"] as? String ?? "?") build \(bundle?["CFBundleVersion"] as? String ?? "?"), "
+                + "iOS \(ProcessInfo.processInfo.operatingSystemVersionString), transcription \(settings.transcription.rawValue)")
         player.onSnip = { [weak self] info, position in
             self?.snipped(info, at: position)
         }
@@ -151,9 +157,11 @@ final class AppModel: ObservableObject {
             let snapshot = LibrarySnapshot(libraries: libraries, items: items)
             store.save(snapshot)
             library = snapshot
+            if offline { AppLog.note("library", "Audiobookshelf is back in reach") }
             offline = false
             Task { await runAutoDownloads() }
         } catch {
+            if !offline { AppLog.note("library", "refresh failed: \(Self.reason(error))") }
             offline = true
         }
     }
@@ -161,14 +169,22 @@ final class AppModel: ObservableObject {
     /// Details for one item: fresh when the server answers, otherwise the saved copy, otherwise
     /// whatever can be rebuilt from downloads on this phone.
     func detail(itemID: String) async -> ABSItemDetail? {
-        if let abs, let fresh = try? await abs.item(id: itemID) {
-            store.save(fresh)
-            return fresh
+        if let abs {
+            do {
+                let fresh = try await abs.item(id: itemID)
+                store.save(fresh)
+                return fresh
+            } catch {
+                AppLog.note("library", "item \(itemID) did not load from Audiobookshelf: \(Self.reason(error))")
+            }
         }
         if let saved = store.loadDetail(itemID: itemID) {
+            AppLog.note("library", "item \(itemID): using the saved copy, \(saved.tracks.count) tracks, \(saved.episodes.count) episodes")
             return saved
         }
-        return detailFromDownloads(itemID: itemID)
+        let rebuilt = detailFromDownloads(itemID: itemID)
+        AppLog.note("library", "item \(itemID): \(rebuilt == nil ? "nothing saved for it" : "rebuilt from downloads")")
+        return rebuilt
     }
 
     private func detailFromDownloads(itemID: String) -> ABSItemDetail? {
@@ -205,13 +221,26 @@ final class AppModel: ObservableObject {
         let serverTracks: [ABSTrack] = episode.map { $0.track.map { [$0] } ?? [] } ?? item.tracks
 
         var playable: [PlayableTrack] = []
+        var from = "nowhere: not downloaded and Audiobookshelf is not set up"
         if let local = downloads.localTracks(key: key) {
             playable = local
+            from = "downloaded files"
         } else if let abs {
-            playable = serverTracks.compactMap { track in
-                (try? abs.trackURL(track)).map { PlayableTrack(track: track, url: $0, headers: abs.authHeaders, isLocal: false) }
+            from = "Audiobookshelf"
+            playable = serverTracks.compactMap { track -> PlayableTrack? in
+                do {
+                    return PlayableTrack(track: track, url: try abs.trackURL(track), headers: abs.authHeaders, isLocal: false)
+                } catch {
+                    AppLog.note("play", "track \(track.index) has an address that is not a URL: \(track.contentUrl.prefix(200))")
+                    return nil
+                }
             }
         }
+        let kinds = Set(playable.map(\.track.ext)).sorted().joined(separator: ",")
+        AppLog.note(
+            "play",
+            "\(episode == nil ? "book" : "episode") \(key): \(serverTracks.count) tracks listed, \(playable.count) playable from \(from)"
+                + (kinds.isEmpty ? "" : " (\(kinds))"))
         guard !playable.isEmpty else {
             show(episode != nil && serverTracks.isEmpty ? "That episode is not downloaded on the server." : "No audio to play.")
             return
@@ -323,6 +352,7 @@ final class AppModel: ObservableObject {
         let wantsNote = settings.dictateNote && !dictation.isListening
         let wasPlaying = player.isPlaying
         show("Snipped at \(formatTime(position))")
+        AppLog.note("snip", "\(request.id.prefix(8)) pressed at \(formatTime(position)) in \(info.key)")
         Task {
             // On disk first: a snip is never only in memory.
             await snipStore.add(SnipSummary(pressed: request, media: media))
@@ -407,6 +437,17 @@ final class AppModel: ObservableObject {
         }
     }
 
+    /// `transcribe`, with a failure marked as the recognizer's so it is not mistaken for the cutter's.
+    private func heardWords(in audio: URL) async throws -> [TranscriptWord] {
+        do {
+            return try await transcribe(audio)
+        } catch let failure as SnipTranscriber.Failure {
+            throw failure
+        } catch {
+            throw SnipTranscriber.Failure(message: "the audio couldn't be transcribed (\(SnipTranscriber.describe(error))).")
+        }
+    }
+
     /// Cut the audio around a snip's press, transcribe it, and keep the finished snip. A failure
     /// is kept on the snip with its reason, and the snip is tried again later.
     private func process(_ id: String) async {
@@ -414,6 +455,7 @@ final class AppModel: ObservableObject {
         transcribing.insert(id)
         await snipStore.setStatus("processing", id: id)
         await snipsChanged()
+        let tag = String(id.prefix(8))
         do {
             let tracks = try await playableTracks(for: row)
             guard let plan = SnipWindowPlan(position: row.positionS, tracks: tracks.map(\.track), capture: row.captureS),
@@ -422,9 +464,15 @@ final class AppModel: ObservableObject {
                 throw SnipTranscriber.Failure(message: "there is no audio around that moment.")
             }
             let source = tracks[plan.trackIndex]
-            let audio = try await SnipTranscriber.exportWindow(from: source.url, headers: source.headers, start: plan.startS, end: plan.endS)
+            AppLog.note(
+                "snip",
+                "\(tag) track \(plan.trackIndex + 1) of \(tracks.count), \(source.isLocal ? "downloaded" : "on the server"), "
+                    + "\(source.track.ext), transcription \(settings.transcription.rawValue)")
+            let audio = try await SnipTranscriber.exportWindow(
+                from: source.url, headers: source.headers, ext: source.track.ext, start: plan.startS, end: plan.endS)
             do {
-                let heard = try await transcribe(audio)
+                let heard = try await heardWords(in: audio)
+                AppLog.note("snip", "\(tag) heard \(heard.count) words")
                 // Read the row again: a note may have been added while this ran.
                 let current = await snipStore.row(id: id)
                 let snip = SnipCut.finish(current ?? row, plan: plan, heard: heard, duration: source.track.duration)
@@ -438,6 +486,7 @@ final class AppModel: ObservableObject {
                 throw error
             }
         } catch {
+            AppLog.note("snip", "\(tag) failed: \(Self.reason(error))")
             await snipStore.setStatus("failed", error: Self.reason(error), id: id)
         }
         transcribing.remove(id)
@@ -536,9 +585,10 @@ final class AppModel: ObservableObject {
             }
             let duration = source.track.duration > 0 ? source.track.duration : (snip.file?.durationS ?? 0)
             let wider = try SnipCut.widen(window, before: before, after: after, duration: duration)
-            let audio = try await SnipTranscriber.exportWindow(from: source.url, headers: source.headers, start: wider.startS, end: wider.endS)
+            let audio = try await SnipTranscriber.exportWindow(
+                from: source.url, headers: source.headers, ext: source.track.ext, start: wider.startS, end: wider.endS)
             do {
-                let heard = try await transcribe(audio)
+                let heard = try await heardWords(in: audio)
                 guard let current = await snipStore.detail(id: id) else {
                     throw SnipStore.Failure(message: "This snip is no longer on the phone.")
                 }
@@ -552,6 +602,7 @@ final class AppModel: ObservableObject {
                 throw error
             }
         } catch {
+            AppLog.note("snip", "\(id.prefix(8)) could not be extended: \(Self.reason(error))")
             throw SnipStore.Failure(message: Self.reason(error))
         }
     }

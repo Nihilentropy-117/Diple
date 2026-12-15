@@ -27,7 +27,19 @@ public struct ABSClient: Sendable {
     }
 
     public func item(id: String) async throws -> ABSItemDetail {
-        ABSItemDetail(raw: try await http.get(RawItem.self, "/api/items/\(id)", query: [("expanded", "1")]))
+        let raw = try await http.get(RawItem.self, "/api/items/\(id)", query: [("expanded", "1")])
+        let item = ABSItemDetail(raw: raw)
+        if !item.isPodcast && item.tracks.isEmpty {
+            // Say what did come back, so the reason a book will not play can be read from the log.
+            let tracks = raw.media?.tracks
+            let files = raw.media?.audioFiles
+            AppLog.note(
+                "abs",
+                "book \(id) came back with no playable audio: media \(raw.media == nil ? "missing" : "present"), "
+                    + "tracks \(tracks.map { String($0.count) } ?? "missing") (with an address: \(tracks?.filter { !($0.contentUrl ?? "").isEmpty }.count ?? 0)), "
+                    + "audioFiles \(files.map { String($0.count) } ?? "missing") (with an id: \(files?.filter { !($0.ino ?? "").isEmpty }.count ?? 0))")
+        }
+        return item
     }
 
     /// Saved listening position, or nil if the item has never been played.
@@ -57,7 +69,14 @@ public struct ABSClient: Sendable {
 
     /// The original file, byte for byte. Never a transcode: a position must mean the same thing streamed or downloaded.
     public func trackURL(_ track: ABSTrack) throws -> URL {
-        try http.url(track.contentUrl)
+        // A server that lives under a path, such as /audiobookshelf, puts that path in the track's
+        // address too. The address typed into Settings already has it, so it is not added twice.
+        var path = track.contentUrl
+        let under = http.base.path
+        if under.count > 1, path.hasPrefix(under + "/") {
+            path.removeFirst(under.count)
+        }
+        return try http.url(path)
     }
 
     /// Cover art. The token rides in the query because image views cannot set headers.

@@ -167,20 +167,94 @@ struct RawFileMeta: Decodable {
     let ext: String?
 }
 
+/// Decodes a list, leaving out entries that do not fit instead of failing the whole payload.
+struct Lossy<T: Decodable>: Decodable {
+    private struct Anything: Decodable {
+        init(from decoder: Decoder) throws {}
+    }
+
+    let items: [T]
+
+    init(from decoder: Decoder) throws {
+        var list = try decoder.unkeyedContainer()
+        var out: [T] = []
+        while !list.isAtEnd {
+            if let item = try? list.decode(T.self) {
+                out.append(item)
+            } else {
+                _ = try list.decode(Anything.self)
+            }
+        }
+        items = out
+    }
+}
+
+extension KeyedDecodingContainer {
+    /// The value when it is there and of the right kind, nil otherwise. Never throws.
+    func lenient<T: Decodable>(_ type: T.Type, _ key: Key) -> T? {
+        (try? decodeIfPresent(type, forKey: key)) ?? nil
+    }
+
+    /// A string that some versions send as a number.
+    func lenientString(_ key: Key) -> String? {
+        if let text = lenient(String.self, key) { return text }
+        if let number = lenient(Int.self, key) { return String(number) }
+        return nil
+    }
+
+    func lenientList<T: Decodable>(_ type: T.Type, _ key: Key) -> [T]? {
+        lenient(Lossy<T>.self, key)?.items
+    }
+}
+
 struct RawTrack: Decodable {
     let index: Int?
     let startOffset: Double?
     let duration: Double?
     let contentUrl: String?
+    /// A track is its audio file with a few fields added, so the file's id rides along.
+    let ino: String?
     let mimeType: String?
     let metadata: RawFileMeta?
+
+    enum CodingKeys: String, CodingKey {
+        case index, startOffset, duration, contentUrl, ino, mimeType, metadata
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        index = c.lenient(Int.self, .index)
+        startOffset = c.lenient(Double.self, .startOffset)
+        duration = c.lenient(Double.self, .duration)
+        contentUrl = c.lenient(String.self, .contentUrl)
+        ino = c.lenientString(.ino)
+        mimeType = c.lenient(String.self, .mimeType)
+        metadata = c.lenient(RawFileMeta.self, .metadata)
+    }
 }
 
 struct RawAudioFile: Decodable {
+    let index: Int?
     let ino: String?
     let duration: Double?
     let mimeType: String?
     let metadata: RawFileMeta?
+    /// Files the listener left out of the book in Audiobookshelf.
+    let exclude: Bool?
+
+    enum CodingKeys: String, CodingKey {
+        case index, ino, duration, mimeType, metadata, exclude
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        index = c.lenient(Int.self, .index)
+        ino = c.lenientString(.ino)
+        duration = c.lenient(Double.self, .duration)
+        mimeType = c.lenient(String.self, .mimeType)
+        metadata = c.lenient(RawFileMeta.self, .metadata)
+        exclude = c.lenient(Bool.self, .exclude)
+    }
 }
 
 struct RawEpisode: Decodable {
@@ -203,8 +277,25 @@ struct RawMedia: Decodable {
     let duration: Double?
     let numEpisodes: Int?
     let tracks: [RawTrack]?
+    /// A book's audio files. The track list is built from these when the server sends none.
+    let audioFiles: [RawAudioFile]?
     let episodes: [RawEpisode]?
     let chapters: [RawChapter]?
+
+    enum CodingKeys: String, CodingKey {
+        case metadata, duration, numEpisodes, tracks, audioFiles, episodes, chapters
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        metadata = c.lenient(RawMetadata.self, .metadata)
+        duration = c.lenient(Double.self, .duration)
+        numEpisodes = c.lenient(Int.self, .numEpisodes)
+        tracks = c.lenientList(RawTrack.self, .tracks)
+        audioFiles = c.lenientList(RawAudioFile.self, .audioFiles)
+        episodes = c.lenientList(RawEpisode.self, .episodes)
+        chapters = c.lenientList(RawChapter.self, .chapters)
+    }
 }
 
 struct RawItem: Decodable {
@@ -257,8 +348,14 @@ func fileExtension(meta: RawFileMeta?, mime: String?) -> String {
 }
 
 extension ABSTrack {
-    init?(raw: RawTrack, fallbackIndex: Int) {
-        guard let url = raw.contentUrl, !url.isEmpty else { return nil }
+    /// `itemID` lets a track that came without its address be found through its audio file.
+    init?(raw: RawTrack, fallbackIndex: Int, itemID: String? = nil) {
+        var address = raw.contentUrl ?? ""
+        if address.isEmpty, let itemID, let ino = raw.ino, !ino.isEmpty {
+            address = "/api/items/\(itemID)/file/\(ino)"
+        }
+        guard !address.isEmpty else { return nil }
+        let url = address
         self.init(
             index: raw.index ?? fallbackIndex,
             startOffset: raw.startOffset ?? 0,
@@ -294,9 +391,26 @@ extension ABSItemDetail {
     init(raw: RawItem) {
         let meta = raw.media?.metadata
         let itemID = raw.id
-        let tracks = (raw.media?.tracks ?? []).enumerated()
-            .compactMap { ABSTrack(raw: $0.element, fallbackIndex: $0.offset + 1) }
+        var tracks = (raw.media?.tracks ?? []).enumerated()
+            .compactMap { ABSTrack(raw: $0.element, fallbackIndex: $0.offset + 1, itemID: itemID) }
             .sorted { $0.startOffset < $1.startOffset }
+        if tracks.isEmpty {
+            // No usable track list: the audio files in order are the same thing.
+            let files = (raw.media?.audioFiles ?? [])
+                .filter { $0.exclude != true && !($0.ino ?? "").isEmpty }
+                .enumerated()
+                .sorted { ($0.element.index ?? $0.offset + 1, $0.offset) < ($1.element.index ?? $1.offset + 1, $1.offset) }
+                .map(\.element)
+            var at = 0.0
+            for (n, file) in files.enumerated() {
+                tracks.append(
+                    ABSTrack(
+                        index: file.index ?? n + 1, startOffset: at, duration: file.duration ?? 0,
+                        contentUrl: "/api/items/\(itemID)/file/\(file.ino ?? "")", mimeType: file.mimeType,
+                        ext: fileExtension(meta: file.metadata, mime: file.mimeType)))
+                at += file.duration ?? 0
+            }
+        }
 
         let episodes: [ABSEpisode] = (raw.media?.episodes ?? []).map { ep in
             var track: ABSTrack?

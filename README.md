@@ -8,7 +8,7 @@ no Diple server: everything happens in the app.
 
 | Part | State |
 | --- | --- |
-| Core logic (`DipleCore`): snapping, cutting, the snip store, search, export formats, carrying over an older build's data | 72 tests pass on Linux, plus 1 live test against Audiobookshelf. |
+| Core logic (`DipleCore`): snapping, cutting, the snip store, search, export formats, carrying over an older build's data | 77 tests pass on Linux, plus 1 live test against Audiobookshelf. |
 | App (`Diple` target: SwiftUI, AVPlayer, lock-screen controls, the screens for all of the above) | Compiles on Xcode 26 in CI. |
 | Making a snip on the phone: cutting the audio out of a book, Apple's on-device recognizers, an OpenAI-compatible server | **Never run.** Needs the phone. The logic around the recognizers is covered by the unit tests. |
 | Snipping an item that is streamed, not downloaded | **Never run.** The audio is cut from Audiobookshelf over the network; whether iOS does that well for every format is not known yet. |
@@ -144,6 +144,7 @@ Do these in order the first time the app makes sound. They answer the open CarPl
 - Formats iOS cannot decode (Ogg, Opus, WMA) will not play, because nothing is transcoded.
 - Streaming an MP3 without downloading it can report positions a second or two off. Download MP3 items you plan to snip.
 - Auto-download runs while the app is open and Audiobookshelf is in reach. It is not a background task yet.
+- When iOS will not cut a snip out of a file still on the server, the app fetches that whole file once to cut it on the phone. For a book in one large file that is a large fetch; download books you plan to snip.
 - Snips not transcribed yet are not exported.
 - Search ignores case for plain ASCII letters only: "ÉCOLE" does not find "école".
 - Spoken notes use the phone's own speech recognition, in the phone's language.

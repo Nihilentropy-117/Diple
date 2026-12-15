@@ -116,6 +116,8 @@ final class Player: ObservableObject {
         itemStatus = item.publisher(for: \.status).sink { [weak self, weak item] status in
             guard status == .failed else { return }
             let reason = item?.error?.localizedDescription ?? "unknown error"
+            let detail = item?.error.map { SnipTranscriber.describe($0) } ?? "unknown error"
+            AppLog.note("play", "track \(index + 1) \(t.isLocal ? "downloaded" : "from the server") (\(t.track.ext)) failed: \(detail)")
             Task { @MainActor in
                 self?.wantsToPlay = false
                 self?.errorMessage = "Playback failed: \(reason)"

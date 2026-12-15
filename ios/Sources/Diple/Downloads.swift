@@ -166,6 +166,7 @@ final class Downloads: ObservableObject {
             manifests[key] = done
         } catch {
             try? FileManager.default.removeItem(at: dir)
+            AppLog.note("download", "\(key) failed: \(SnipTranscriber.describe(error))")
             throw error
         }
     }

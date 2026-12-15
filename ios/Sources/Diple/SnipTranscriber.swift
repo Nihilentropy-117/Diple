@@ -76,8 +76,64 @@ enum SnipTranscriber {
     /// Cut `[start, end]` out of an audio file into a small AAC file: a downloaded file, or the
     /// original on Audiobookshelf read over the network with `headers`. Without `to` the result
     /// lands in the temporary folder and the caller moves or deletes it.
+    ///
+    /// iOS refuses to cut some files in place, most often ones read over the network ("Operation
+    /// Stopped"). When it does, the file is fetched whole if it is not on the phone, and cut by
+    /// decoding it directly.
     @discardableResult
-    static func exportWindow(from file: URL, headers: [String: String], start: Double, end: Double, to target: URL? = nil) async throws -> URL {
+    static func exportWindow(
+        from file: URL, headers: [String: String], ext: String = "", start: Double, end: Double, to target: URL? = nil
+    ) async throws -> URL {
+        let out = target ?? FileManager.default.temporaryDirectory.appendingPathComponent("snip-window-\(UUID().uuidString).m4a")
+        let remote = !file.isFileURL
+        let name = remote ? "server file \(file.lastPathComponent)" : "local file \(file.lastPathComponent)"
+        AppLog.note("cut", "\(name), \(Int(start))s to \(Int(end))s")
+        do {
+            try await exportSession(from: file, headers: headers, start: start, end: end, to: out)
+            return out
+        } catch {
+            AppLog.note("cut", "iOS would not cut the \(remote ? "server" : "local") file in place: \(describe(error))")
+        }
+
+        var local = file
+        if remote {
+            local = try await fetchWhole(file, headers: headers, ext: ext)
+            do {
+                try await exportSession(from: local, headers: [:], start: start, end: end, to: out)
+                AppLog.note("cut", "cut from a fetched copy")
+                return out
+            } catch {
+                AppLog.note("cut", "iOS would not cut the fetched copy either: \(describe(error))")
+            }
+        }
+        do {
+            try decodeWindow(from: local, start: start, end: end, to: out)
+            AppLog.note("cut", "cut by decoding the file directly")
+            return out
+        } catch {
+            try? FileManager.default.removeItem(at: out)
+            AppLog.note("cut", "decoding the file failed: \(describe(error))")
+            throw Failure(message: "the audio couldn't be cut out (\(describe(error))).")
+        }
+    }
+
+    /// An error with the detail that tells one cause from another.
+    static func describe(_ error: Error) -> String {
+        if let failure = error as? Failure { return failure.message }
+        let ns = error as NSError
+        var text = ns.localizedDescription
+        if let why = ns.localizedFailureReason, !why.isEmpty, !text.contains(why) {
+            text += " " + why
+        }
+        var codes = "\(ns.domain) \(ns.code)"
+        if let under = ns.userInfo[NSUnderlyingErrorKey] as? NSError {
+            codes += ", from \(under.domain) \(under.code)"
+        }
+        return "\(text) [\(codes)]"
+    }
+
+    /// The quick way: have iOS copy the stretch out without the app touching the samples.
+    private static func exportSession(from file: URL, headers: [String: String], start: Double, end: Double, to out: URL) async throws {
         var options: [String: Any] = [AVURLAssetPreferPreciseDurationAndTimingKey: true]
         if !headers.isEmpty {
             options["AVURLAssetHTTPHeaderFieldsKey"] = headers
@@ -86,7 +142,6 @@ enum SnipTranscriber {
         guard let export = AVAssetExportSession(asset: asset, presetName: AVAssetExportPresetAppleM4A) else {
             throw Failure(message: "the audio file can't be read.")
         }
-        let out = target ?? FileManager.default.temporaryDirectory.appendingPathComponent("snip-window-\(UUID().uuidString).m4a")
         try? FileManager.default.removeItem(at: out)
         export.outputURL = out
         export.outputFileType = .m4a
@@ -95,9 +150,76 @@ enum SnipTranscriber {
         await export.export()
         guard export.status == .completed else {
             try? FileManager.default.removeItem(at: out)
-            throw Failure(message: export.error?.localizedDescription ?? "the audio couldn't be cut out.")
+            if let error = export.error { throw error }
+            throw Failure(message: "the audio couldn't be cut out.")
         }
-        return out
+    }
+
+    /// The slow way: decode the stretch and encode it again.
+    private static func decodeWindow(from file: URL, start: Double, end: Double, to out: URL) throws {
+        let source = try AVAudioFile(forReading: file)
+        let format = source.processingFormat
+        let rate = format.sampleRate
+        let first = min(max(0, AVAudioFramePosition(start * rate)), source.length)
+        let last = min(max(first, AVAudioFramePosition(end * rate)), source.length)
+        guard last > first else {
+            throw Failure(message: "that stretch is past the end of the file")
+        }
+        try? FileManager.default.removeItem(at: out)
+        let settings: [String: Any] = [
+            AVFormatIDKey: kAudioFormatMPEG4AAC,
+            AVSampleRateKey: rate,
+            AVNumberOfChannelsKey: Int(format.channelCount),
+            AVEncoderBitRateKey: format.channelCount > 1 ? 96_000 : 64_000,
+        ]
+        // Scoped so the output file is closed, and so complete, before anyone reads it.
+        do {
+            let target = try AVAudioFile(forWriting: out, settings: settings, commonFormat: format.commonFormat, interleaved: format.isInterleaved)
+            guard let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 32_768) else {
+                throw Failure(message: "no room to decode the audio")
+            }
+            source.framePosition = first
+            var left = last - first
+            while left > 0 {
+                try source.read(into: buffer, frameCount: AVAudioFrameCount(min(left, 32_768)))
+                if buffer.frameLength == 0 { break }
+                try target.write(from: buffer)
+                left -= AVAudioFramePosition(buffer.frameLength)
+            }
+        }
+    }
+
+    /// Fetch a whole file from Audiobookshelf so it can be cut on the phone. The last file
+    /// fetched is kept in the temporary folder, so several snips from one file fetch it once.
+    private static func fetchWhole(_ url: URL, headers: [String: String], ext: String) async throws -> URL {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("snip-source", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let safe = url.path.unicodeScalars.map { CharacterSet.alphanumerics.contains($0) ? String($0) : "-" }.joined().suffix(120)
+        var suffix = ext.isEmpty ? url.pathExtension : ext
+        if suffix.hasPrefix(".") { suffix.removeFirst() }
+        let kept = folder.appendingPathComponent(String(safe)).appendingPathExtension(suffix.isEmpty ? "mp3" : suffix)
+        if FileManager.default.fileExists(atPath: kept.path) {
+            AppLog.note("cut", "using the copy fetched earlier")
+            return kept
+        }
+        for old in (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? [] {
+            try? FileManager.default.removeItem(at: old)
+        }
+        AppLog.note("cut", "fetching the whole file to cut it on the phone")
+        var request = URLRequest(url: url)
+        for (field, value) in headers {
+            request.setValue(value, forHTTPHeaderField: field)
+        }
+        let (tmp, response) = try await URLSession.shared.download(for: request)
+        let status = (response as? HTTPURLResponse)?.statusCode ?? 200
+        guard (200..<300).contains(status) else {
+            try? FileManager.default.removeItem(at: tmp)
+            throw Failure(message: "Audiobookshelf answered \(status) for the audio file")
+        }
+        try FileManager.default.moveItem(at: tmp, to: kept)
+        let size = (try? kept.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
+        AppLog.note("cut", "fetched \(size / 1_048_576) MB")
+        return kept
     }
 
     // MARK: Recognizers

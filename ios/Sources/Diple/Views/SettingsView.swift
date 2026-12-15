@@ -185,6 +185,12 @@ struct SettingsView: View {
                 ForEach(skips, id: \.self) { Text("\(Int($0)) seconds").tag($0) }
             }
         }
+
+        Section {
+            NavigationLink("Logs") { LogView() }
+        } footer: {
+            Text("What the app did and what went wrong. Kept on this iPhone; holds no keys and no transcripts.")
+        }
     }
 
     /// Turning the option on asks for the microphone and speech recognition first, here, so the

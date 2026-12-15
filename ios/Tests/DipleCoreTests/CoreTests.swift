@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
 import XCTest
 
 @testable import DipleCore
@@ -140,6 +143,64 @@ final class ModelTests: XCTestCase {
         XCTAssertEqual(detail.tracks.map(\.index), [1, 2])
         XCTAssertEqual(detail.tracks[0].ext, "mp3")
         XCTAssertFalse(detail.isPodcast)
+    }
+
+    func testBookWithoutATrackListPlaysFromItsAudioFiles() throws {
+        // No tracks, a numeric file id, an excluded file, one broken entry, and a chapter list of the wrong kind.
+        let json = #"""
+        {"id":"li_c","mediaType":"book","media":{"metadata":{"title":"Loose Files"},"duration":"long","chapters":"none",
+         "audioFiles":[{"index":2,"ino":22,"duration":80,"mimeType":"audio/mp4","metadata":{"filename":"b.m4b","ext":".m4b"}},
+                       "junk",
+                       {"index":3,"ino":"33","duration":5,"exclude":true},
+                       {"index":1,"ino":"11","duration":100,"mimeType":"audio/mpeg","metadata":{"filename":"a.mp3","ext":".mp3"}}]}}
+        """#.data(using: .utf8)!
+        let detail = ABSItemDetail(raw: try JSONDecoder().decode(RawItem.self, from: json))
+        XCTAssertEqual(detail.tracks.map(\.contentUrl), ["/api/items/li_c/file/11", "/api/items/li_c/file/22"])
+        XCTAssertEqual(detail.tracks.map(\.startOffset), [0, 100])
+        XCTAssertEqual(detail.tracks.map(\.ext), ["mp3", "m4b"])
+        XCTAssertEqual(detail.duration, 180)
+    }
+
+    func testTrackWithoutAnAddressIsFoundThroughItsFile() throws {
+        let json = #"""
+        {"id":"li_d","mediaType":"book","media":{"tracks":[{"index":1,"startOffset":0,"duration":60,"ino":"9","metadata":{"ext":".mp3"}}]}}
+        """#.data(using: .utf8)!
+        let detail = ABSItemDetail(raw: try JSONDecoder().decode(RawItem.self, from: json))
+        XCTAssertEqual(detail.tracks.map(\.contentUrl), ["/api/items/li_d/file/9"])
+    }
+
+    func testLogKeepsItsNewestLinesAcrossRuns() throws {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("log-\(UUID().uuidString).txt")
+        defer { try? FileManager.default.removeItem(at: file) }
+        let log = AppLog()
+        log.add("app", "before the file")
+        log.start(file: file)
+        for n in 1...(AppLog.maxLines + 50) {
+            log.add("test", "line \(n)\nsecond half")
+        }
+        XCTAssertEqual(log.entries.count, AppLog.maxLines)
+        XCTAssertTrue(log.entries.last?.hasSuffix("[test] line \(AppLog.maxLines + 50) second half") ?? false)
+
+        let later = AppLog()
+        later.start(file: file)
+        XCTAssertEqual(later.entries.count, AppLog.maxLines)
+        XCTAssertEqual(later.entries.last, log.entries.last)
+        later.clear()
+        XCTAssertEqual(try String(contentsOf: file, encoding: .utf8), "")
+    }
+
+    func testServerUnderAPathIsNotNamedTwiceInATrackAddress() throws {
+        let track = ABSTrack(index: 1, startOffset: 0, duration: 1, contentUrl: "/audiobookshelf/api/items/li_b/file/11", mimeType: nil, ext: "mp3")
+        let under = ABSClient(baseURL: URL(string: "https://abs.example/audiobookshelf")!, token: "t")
+        XCTAssertEqual(try under.trackURL(track).absoluteString, "https://abs.example/audiobookshelf/api/items/li_b/file/11")
+        let root = ABSClient(baseURL: URL(string: "https://abs.example")!, token: "t")
+        XCTAssertEqual(try root.trackURL(track).absoluteString, "https://abs.example/audiobookshelf/api/items/li_b/file/11")
+    }
+
+    func testFailedRequestsAreLoggedWithoutTheirQuery() {
+        var req = URLRequest(url: URL(string: "http://10.0.0.5:13378/api/items/li_b/cover?token=secret")!)
+        req.httpMethod = "GET"
+        XCTAssertEqual(HTTP.label(req), "GET /api/items/li_b/cover")
     }
 
     func testPodcastDetailDecoding() throws {
