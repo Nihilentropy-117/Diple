@@ -1,0 +1,108 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Reach Audiobookshelf from anywhere — Diple</title>
+<meta name="description" content="The recommended way to use Diple away from home: a small Tailscale container beside Audiobookshelf.">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div class="wrap">
+
+<nav>
+  <a class="logo" href="index.html"><span>&gt;</span> Diple</a>
+  <ul>
+    <li><a href="index.html#how">How it works</a></li>
+    <li><a href="index.html#features">Features</a></li>
+    <li><a href="index.html#setup">Setup</a></li>
+    <li><a href="remote.html">Away from home</a></li>
+    <li><a href="https://github.com/nihilentropy-117/diple">GitHub</a></li>
+  </ul>
+</nav>
+
+<article class="article">
+  <div class="kicker">Recommended setup</div>
+  <h1>Reach Audiobookshelf <em>from anywhere</em></h1>
+  <p class="lede">Diple talks straight to your Audiobookshelf, so the phone has to reach it. On home Wi-Fi it already does. For the car, the office and everywhere else, run one small container beside Audiobookshelf.</p>
+
+  <h2>What you get</h2>
+  <ul>
+    <li>A fixed address, <code>https://abs.your-tailnet.ts.net</code>, with a real certificate that renews itself.</li>
+    <li>No domain to buy, no port forwarding, no reverse proxy, no dynamic DNS.</li>
+    <li>Nothing to install on the phone. Diple only needs the address.</li>
+    <li>Free, on <a href="https://tailscale.com">Tailscale</a>'s personal plan.</li>
+  </ul>
+  <p>The container is Tailscale's own image. It dials out to Tailscale, and Tailscale's <b>Funnel</b> feature passes requests for that address back down the connection to Audiobookshelf. Your router stays closed.</p>
+
+  <h2>1. Prepare Tailscale</h2>
+  <ol>
+    <li>Create a free account at <a href="https://tailscale.com">tailscale.com</a>.</li>
+    <li>In the admin console, under <b>DNS</b>, turn on <b>MagicDNS</b> and <b>HTTPS Certificates</b>.</li>
+    <li>Under <b>Access controls</b>, allow Funnel by adding this to the policy file:
+<pre><code>"nodeAttrs": [
+  { "target": ["autogroup:member"], "attr": ["funnel"] }
+]</code></pre>
+    </li>
+    <li>Under <b>Settings → Keys</b>, generate an auth key and copy it.</li>
+  </ol>
+
+  <h2>2. Add the container</h2>
+  <p>Add this service to the Compose file that runs Audiobookshelf, and paste in the auth key:</p>
+<pre><code>  abs-funnel:
+    image: tailscale/tailscale:latest
+    hostname: abs
+    environment:
+      - TS_AUTHKEY=tskey-auth-xxxxxxxx
+      - TS_STATE_DIR=/var/lib/tailscale
+      - TS_SERVE_CONFIG=/config/funnel.json
+    volumes:
+      - ./ts-state:/var/lib/tailscale
+      - ./funnel.json:/config/funnel.json:ro
+    restart: unless-stopped</code></pre>
+  <p>Save this beside it as <code>funnel.json</code>:</p>
+<pre><code>{
+  "TCP": { "443": { "HTTPS": true } },
+  "Web": {
+    "${TS_CERT_DOMAIN}:443": {
+      "Handlers": { "/": { "Proxy": "http://audiobookshelf:80" } }
+    }
+  },
+  "AllowFunnel": { "${TS_CERT_DOMAIN}:443": true }
+}</code></pre>
+  <p><code>audiobookshelf:80</code> is the name of the Audiobookshelf service in your Compose file and the port it listens on inside its container. Change it if yours differ. Leave <code>${TS_CERT_DOMAIN}</code> as written; the container fills it in.</p>
+  <p>Then start it:</p>
+<pre><code>docker compose up -d</code></pre>
+  <p>The machine appears in the Tailscale admin console as <code>abs</code>, with its full name, such as <code>abs.tail1234.ts.net</code>. The first request takes a few seconds while the certificate is issued.</p>
+
+  <h2>3. Point Diple at it</h2>
+  <ol>
+    <li>In Diple, open <b>Settings</b>.</li>
+    <li>Enter the address with <code>https://</code> in front: <code>https://abs.tail1234.ts.net</code>.</li>
+    <li>Enter your Audiobookshelf API key and tap <b>Test connection</b>.</li>
+  </ol>
+  <div class="note"><p><b>Type the <code>https://</code>.</b> Diple takes a bare <code>.ts.net</code> name as plain http, and this address answers only on https.</p></div>
+  <p>The same address works at home, so there is nothing to switch when you leave.</p>
+
+  <h2>Good to know</h2>
+  <ul>
+    <li><b>The login page is public.</b> Anyone who learns the address can reach it. Give every Audiobookshelf account a strong password.</li>
+    <li><b>Traffic passes through Tailscale's relays</b>, encrypted, and Tailscale limits their bandwidth. Streaming and downloading books is well within it.</li>
+    <li><b>Keep the <code>ts-state</code> folder.</b> It holds the machine's identity, so the address stays the same across restarts and the auth key is needed only once.</li>
+  </ul>
+
+  <h2>Prefer it private?</h2>
+  <p>Delete the <code>AllowFunnel</code> line from <code>funnel.json</code> (and the comma before it), and install the Tailscale app on the iPhone, signed in to the same account. The address stays the same, but only your own devices can reach it, and only while Tailscale is switched on.</p>
+
+  <h2>Other ways</h2>
+  <p>Diple works with any address that reaches Audiobookshelf: a reverse proxy on your own domain, a Cloudflare Tunnel, a VPN to your router. Use what you already run. If you run nothing yet, use the above.</p>
+</article>
+
+<footer>
+  <span>Diple. Named for the <i>diple</i> (&gt;), the old scribes' mark for “this line is worth quoting.”</span>
+  <a href="https://github.com/nihilentropy-117/diple">github.com/nihilentropy-117/diple</a>
+</footer>
+
+</div>
+</body>
+</html>

@@ -5,128 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Diple — snip quotes from your Audiobookshelf library</title>
 <meta name="description" content="An iPhone audiobook and podcast player for Audiobookshelf. Press a button, keep the quote.">
-<style>
-  :root {
-    --bg: #f6f1e7;
-    --paper: #fffaf0;
-    --ink: #2b2620;
-    --muted: #6f665a;
-    --line: #e3d9c6;
-    --accent: #c2572b;
-    --accent-soft: #f3dccd;
-    --green: #4f7a5a;
-    --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
-    --serif: "Iowan Old Style", "Palatino Linotype", Palatino, Georgia, serif;
-    --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, system-ui, sans-serif;
-  }
-  @media (prefers-color-scheme: dark) {
-    :root {
-      --bg: #1b1916; --paper: #24211d; --ink: #ece4d6; --muted: #a59a89;
-      --line: #3a352e; --accent: #e88355; --accent-soft: #3d2a20; --green: #8dbb97;
-    }
-  }
-  * { box-sizing: border-box; }
-  html { scroll-behavior: smooth; }
-  body {
-    margin: 0; background: var(--bg); color: var(--ink);
-    font: 17px/1.6 var(--sans); -webkit-font-smoothing: antialiased;
-  }
-  a { color: var(--accent); }
-  .wrap { max-width: 1040px; margin: 0 auto; padding: 0 24px; }
-
-  nav { display: flex; justify-content: space-between; align-items: center; padding: 22px 0; }
-  .logo { font: 600 22px var(--serif); letter-spacing: .5px; text-decoration: none; color: var(--ink); }
-  .logo span { color: var(--accent); }
-  nav ul { list-style: none; display: flex; gap: 22px; margin: 0; padding: 0; font-size: 15px; }
-  nav ul a { color: var(--muted); text-decoration: none; }
-  nav ul a:hover { color: var(--ink); }
-
-  .hero { display: grid; grid-template-columns: 1.15fr .85fr; gap: 48px; align-items: center; padding: 48px 0 72px; }
-  .kicker { font: 13px var(--mono); color: var(--muted); text-transform: uppercase; letter-spacing: 1.5px; }
-  h1 { font: 500 clamp(38px, 5.4vw, 60px)/1.08 var(--serif); margin: 14px 0 20px; letter-spacing: -.5px; }
-  h1 em { color: var(--accent); }
-  .lede { font-size: 19px; color: var(--muted); max-width: 32em; }
-  .ctas { display: flex; gap: 12px; flex-wrap: wrap; margin-top: 28px; }
-  .btn { display: inline-block; padding: 11px 20px; border-radius: 999px; text-decoration: none; font-weight: 600; font-size: 15px; }
-  .btn.primary { background: var(--accent); color: #fff; }
-  .btn.ghost { border: 1px solid var(--line); color: var(--ink); background: var(--paper); }
-
-  /* phone mock */
-  .phone {
-    width: 290px; margin: 0 auto; background: var(--paper); border: 1px solid var(--line);
-    border-radius: 42px; padding: 18px; box-shadow: 0 30px 60px -30px rgba(60,40,20,.35);
-  }
-  .screen { border-radius: 28px; background: var(--bg); padding: 22px 18px; }
-  .cover {
-    aspect-ratio: 1; border-radius: 14px; display: grid; place-items: center; text-align: center;
-    background: linear-gradient(140deg, #c2572b, #7a3a5c); color: #fff8ee; font: 500 22px/1.2 var(--serif); padding: 20px;
-  }
-  .cover small { display: block; font: 12px var(--sans); opacity: .8; margin-top: 8px; }
-  .scrub { height: 4px; background: var(--line); border-radius: 2px; margin: 18px 0 6px; position: relative; }
-  .scrub::after { content: ""; position: absolute; left: 0; top: 0; bottom: 0; width: 38%; background: var(--accent); border-radius: 2px; }
-  .times { display: flex; justify-content: space-between; font: 11px var(--mono); color: var(--muted); }
-  .controls { display: flex; justify-content: space-around; align-items: center; margin: 14px 0 6px; font-size: 20px; color: var(--ink); }
-  .controls .play { width: 52px; height: 52px; border-radius: 50%; background: var(--accent); color: #fff; display: grid; place-items: center; }
-  .snipped {
-    margin-top: 14px; background: var(--paper); border: 1px solid var(--line); border-left: 3px solid var(--accent);
-    border-radius: 10px; padding: 10px 12px; font: italic 13.5px/1.45 var(--serif);
-    animation: rise 5s ease-in-out infinite;
-  }
-  .snipped b { display: block; font: 600 10px var(--mono); font-style: normal; color: var(--accent); letter-spacing: 1px; margin-bottom: 4px; }
-  @keyframes rise { 0%,12% { opacity: 0; transform: translateY(8px); } 22%,88% { opacity: 1; transform: none; } 100% { opacity: 0; } }
-  @media (prefers-reduced-motion: reduce) { .snipped { animation: none; } }
-
-  section { padding: 72px 0; border-top: 1px solid var(--line); }
-  h2 { font: 500 34px/1.2 var(--serif); margin: 0 0 12px; }
-  .sub { color: var(--muted); max-width: 40em; margin: 0 0 36px; }
-
-  .steps { display: grid; grid-template-columns: repeat(3, 1fr); gap: 20px; counter-reset: s; }
-  .step { background: var(--paper); border: 1px solid var(--line); border-radius: 16px; padding: 24px; }
-  .step::before { counter-increment: s; content: "0" counter(s); font: 13px var(--mono); color: var(--accent); }
-  .step h3 { margin: 6px 0 8px; font: 600 18px var(--sans); }
-  .step p { margin: 0; color: var(--muted); font-size: 15.5px; }
-
-  .groups { display: grid; grid-template-columns: repeat(2, 1fr); gap: 20px; }
-  .group { background: var(--paper); border: 1px solid var(--line); border-radius: 16px; padding: 26px 28px; }
-  .group h3 { margin: 0 0 14px; font: 600 13px var(--mono); text-transform: uppercase; letter-spacing: 1.4px; color: var(--accent); }
-  .group ul { margin: 0; padding: 0; list-style: none; }
-  .group li { padding: 9px 0 9px 22px; border-top: 1px dashed var(--line); position: relative; font-size: 15.5px; }
-  .group li:first-child { border-top: 0; }
-  .group li::before { content: "❝"; position: absolute; left: 0; top: 8px; color: var(--accent); font-family: var(--serif); }
-  .group li b { font-weight: 600; }
-  .group.wide { grid-column: 1 / -1; }
-  .group.wide ul { columns: 2; column-gap: 40px; }
-  .group.wide li { break-inside: avoid; }
-
-  pre {
-    background: #221e1a; color: #efe5d3; padding: 20px 22px; border-radius: 14px; overflow-x: auto;
-    font: 14px/1.7 var(--mono); margin: 0 0 18px;
-  }
-  pre .c { color: #9c907d; }
-  .setup { display: grid; grid-template-columns: 1fr 1fr; gap: 32px; align-items: start; }
-  .setup ol { margin: 0; padding-left: 20px; }
-  .setup li { margin-bottom: 10px; }
-  code { font: .9em var(--mono); background: var(--accent-soft); padding: 1px 6px; border-radius: 5px; }
-
-  .tree { font: 14px/1.7 var(--mono); background: var(--paper); border: 1px solid var(--line); border-radius: 14px; padding: 18px 22px; white-space: pre; overflow-x: auto; }
-  .tree .d { color: var(--muted); }
-  .tree .s { color: var(--accent); }
-
-  .status { background: var(--paper); border: 1px solid var(--line); border-radius: 16px; padding: 24px 28px; }
-  .status p { margin: 0 0 8px; }
-  .status p:last-child { margin: 0; }
-  .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--green); margin-right: 8px; vertical-align: middle; }
-  .dot.amber { background: #d29b3a; }
-
-  footer { padding: 40px 0 60px; color: var(--muted); font-size: 14px; border-top: 1px solid var(--line); display: flex; justify-content: space-between; flex-wrap: wrap; gap: 12px; }
-
-  @media (max-width: 820px) {
-    .hero, .setup { grid-template-columns: 1fr; }
-    .steps, .groups { grid-template-columns: 1fr; }
-    .group.wide ul { columns: 1; }
-    nav ul { display: none; }
-  }
-</style>
+<link rel="stylesheet" href="style.css">
 </head>
 <body>
 <div class="wrap">
@@ -137,6 +16,7 @@
     <li><a href="#how">How it works</a></li>
     <li><a href="#features">Features</a></li>
     <li><a href="#setup">Setup</a></li>
+    <li><a href="remote.html">Away from home</a></li>
     <li><a href="https://github.com/nihilentropy-117/diple">GitHub</a></li>
   </ul>
 </nav>
@@ -269,6 +149,7 @@
         <li><b>Export</b> to a zip of Markdown with audio clips, one Markdown file, or CSV, for Obsidian, Logseq or a spreadsheet</li>
         <li><b>M4B, M4A and MP3</b></li>
         <li><b>Plain HTTP works</b> for home servers without certificates</li>
+        <li><b>Away from home</b>: one small container beside Audiobookshelf gives it an https address. <a href="remote.html">How to set it up</a></li>
       </ul>
     </div>
   </div>
@@ -296,10 +177,16 @@
   </div>
 </section>
 
+<section id="remote">
+  <h2>Listening away from home</h2>
+  <p class="sub">Diple talks straight to Audiobookshelf, so the phone has to reach it. On home Wi-Fi it already does. For everywhere else, we recommend one small container beside Audiobookshelf.</p>
+  <a class="cardlink" href="remote.html"><b>Reach Audiobookshelf from anywhere →</b><span>A Tailscale sidecar: free, no domain, no port forwarding, two short files.</span></a>
+</section>
+
 <section>
   <h2>Where it's at</h2>
   <div class="status">
-    <p><span class="dot"></span>Snips are made entirely on the phone. The separate server earlier builds needed is gone.</p>
+    <p><span class="dot"></span>Snips are made entirely on the phone. Audiobookshelf is the only server involved.</p>
     <p><span class="dot"></span>The iOS app compiles in CI and ships to TestFlight.</p>
     <p><span class="dot amber"></span>Early days. CarPlay, steering-wheel buttons and on-device transcription still need real-world miles. Bring your patience and your bug reports.</p>
   </div>
