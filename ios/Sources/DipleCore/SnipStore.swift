@@ -443,13 +443,21 @@ public actor SnipStore {
     /// Discard a snip, its transcript and its audio. The list goes first: if that cannot be
     /// saved, nothing is deleted.
     public func forget(id: String) throws {
-        guard saved.snips.contains(where: { $0.id == id }) else { return }
+        try forget(ids: [id])
+    }
+
+    /// Discard several snips as one change: all of them, or, if the list cannot be saved, none.
+    public func forget(ids: [String]) throws {
+        let going = Set(ids).intersection(saved.snips.map(\.id))
+        guard !going.isEmpty else { return }
         var list = saved
-        list.snips.removeAll { $0.id == id }
+        list.snips.removeAll { going.contains($0.id) }
         try persist(list)
         saved = list
-        try? FileManager.default.removeItem(at: detailFile(id))
-        Self.removeAudio(id: id, in: dir)
+        for id in going {
+            try? FileManager.default.removeItem(at: detailFile(id))
+            Self.removeAudio(id: id, in: dir)
+        }
     }
 
     /// Give every snip a file of its own that says where and when it was made. Snips kept by

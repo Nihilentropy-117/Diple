@@ -196,6 +196,27 @@ final class SnipDurabilityTests: XCTestCase {
         XCTAssertEqual(rows.map(\.createdAt), before.map(\.createdAt))
     }
 
+    func testSeveralSnipsAreDiscardedTogetherOrNotAtAll() async throws {
+        let dir = tempDir()
+        let store = try await filled(dir)
+        try await store.add(pressed("c", at: 1_797_170_600))
+        try await store.forget(ids: ["a", "c", "never there"])
+        let left = await store.summaries().map(\.id)
+        XCTAssertEqual(left, ["b"])
+        XCTAssertFalse(files.fileExists(atPath: dir.appendingPathComponent("detail-a.json").path))
+        XCTAssertEqual(try files.contentsOfDirectory(atPath: dir.path).filter { $0.hasPrefix("window-") }, [], "their audio went too")
+
+        try await store.add(pressed("d", at: 1_797_170_700))
+        try blockList(dir)
+        do {
+            try await store.forget(ids: ["b", "d"])
+            XCTFail("the list could not be saved")
+        } catch {}
+        let still = await store.summaries().map(\.id)
+        XCTAssertEqual(still, ["d", "b"], "none were discarded")
+        XCTAssertTrue(files.fileExists(atPath: dir.appendingPathComponent("detail-d.json").path))
+    }
+
     func testADiscardedSnipDoesNotComeBackWithARebuiltList() async throws {
         let dir = tempDir()
         _ = try await filled(dir)

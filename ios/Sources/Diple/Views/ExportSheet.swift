@@ -2,15 +2,6 @@ import DipleCore
 import SwiftUI
 import UIKit
 
-enum ExportMode: String, Identifiable {
-    /// Export and keep every snip.
-    case keep
-    /// Export, then delete what was exported from the phone.
-    case delete
-
-    var id: String { rawValue }
-}
-
 /// The system share sheet for a finished export. `onDone` hears whether the export went
 /// somewhere (saved to Files, sent, copied) or the sheet was closed without choosing.
 struct ShareSheet: UIViewControllerRepresentable {
@@ -26,8 +17,7 @@ struct ShareSheet: UIViewControllerRepresentable {
     func updateUIViewController(_ controller: UIActivityViewController, context: Context) {}
 }
 
-/// The work behind the export sheet: gather every matching snip, build the files, and, for
-/// "Export and delete", remove from the phone exactly what was saved.
+/// The work behind the export sheet: gather every matching snip and build the files.
 @MainActor
 final class ExportJob: ObservableObject {
     enum Phase: Equatable {
@@ -45,7 +35,7 @@ final class ExportJob: ObservableObject {
     @Published private(set) var snips: [SnipSummary] = []
     /// Those snips as the Snips screen arranges them. Dates are spelled out: "Today" would not stay true.
     private var tree: [SnipFolder] = []
-    /// Snips in scope that are not transcribed yet. They are neither exported nor deleted.
+    /// Snips in scope that are not transcribed yet. They are not exported.
     @Published private(set) var leftOut = 0
 
     /// The finished export, a file or a folder in the temporary directory, for the share sheet.
@@ -95,7 +85,7 @@ final class ExportJob: ObservableObject {
                 try Data(SnipExport.document(tree, details: details, exportedAt: now).utf8).write(to: file, options: .atomic)
                 output = file
 
-            case .markdown, .zip:
+            case .zip:
                 let name = SnipExport.folderName(exportedAt: now)
                 let folder = root.appendingPathComponent(name, isDirectory: true)
                 try files.createDirectory(at: folder, withIntermediateDirectories: true)
@@ -109,27 +99,23 @@ final class ExportJob: ObservableObject {
                     try files.createDirectory(at: clips, withIntermediateDirectories: true)
                     try await cutClips(model, into: clips)
                 }
-                if format == .zip {
-                    phase = .working("Zipping…")
-                    let archive = root.appendingPathComponent(SnipExport.zipFileName(exportedAt: now))
-                    // Off the main thread: with clips there can be a lot to read.
-                    try await Task.detached { try ZipArchive.write(folder: folder, to: archive, modified: now) }.value
-                    output = archive
-                } else {
-                    output = folder
-                }
+                phase = .working("Zipping…")
+                let archive = root.appendingPathComponent(SnipExport.zipFileName(exportedAt: now))
+                // Off the main thread: with clips there can be a lot to read.
+                try await Task.detached { try ZipArchive.write(folder: folder, to: archive, modified: now) }.value
+                output = archive
             }
             phase = .saving
             return true
         } catch {
             cleanUp()
-            phase = .failed("Nothing was exported or deleted. \(error.localizedDescription)")
+            phase = .failed("Nothing was exported. \(error.localizedDescription)")
             return false
         }
     }
 
     /// Each clip is cut from the audio kept with its snip. One missing clip fails the whole
-    /// export: with "Export and delete" a clip left out here would be gone for good.
+    /// export: an export that says it holds the clips must hold all of them.
     private func cutClips(_ model: AppModel, into folder: URL) async throws {
         for (i, snip) in snips.enumerated() {
             phase = .working("Cutting clips: \(i) of \(snips.count)")
@@ -144,31 +130,17 @@ final class ExportJob: ObservableObject {
         phase = .ready
     }
 
-    /// The share sheet finished. Deleting happens only here, after the export has gone
-    /// somewhere. The files stay until the export sheet closes, in case the receiver is still reading.
-    func shared(completed: Bool, error: Error?, mode: ExportMode, model: AppModel) async {
+    /// The share sheet finished. The files stay until the export sheet closes, in case the
+    /// receiver is still reading them.
+    func shared(completed: Bool, error: Error?) {
         guard phase == .saving else { return }
-        let count = "\(snips.count) snip\(snips.count == 1 ? "" : "s")"
         if let error {
             cleanUp()
-            phase = .failed("The export wasn't shared, so nothing was deleted. \(error.localizedDescription)")
+            phase = .failed("The export wasn't shared. \(error.localizedDescription)")
         } else if !completed {
             cancelled()
         } else {
-            guard mode == .delete else {
-                phase = .finished("Exported \(count).")
-                return
-            }
-            var deleted = 0
-            for (i, snip) in snips.enumerated() {
-                phase = .working("Deleting \(i + 1) of \(snips.count)")
-                if await model.deleteSnip(id: snip.id) { deleted += 1 }
-            }
-            let stayed = snips.count - deleted
-            phase = .finished(
-                stayed == 0
-                    ? "Exported and deleted \(count)."
-                    : "Exported \(count). \(stayed) could not be deleted and \(stayed == 1 ? "is" : "are") still on this phone.")
+            phase = .finished("Exported \(snips.count) snip\(snips.count == 1 ? "" : "s").")
         }
     }
 
@@ -181,14 +153,11 @@ final class ExportJob: ObservableObject {
 
 /// Choose a format, then save the snips the Snips screen is showing, arranged as it arranges them.
 struct ExportSheet: View {
-    let mode: ExportMode
     /// Which tab was showing: Saved (true) or To review (false).
     let saved: Bool
     let query: String
     let filter: SnipFilter
     let sort: SnipSort
-    /// Called when the sheet closes after an export, so the list behind it can reload.
-    let onDone: () -> Void
 
     @EnvironmentObject private var model: AppModel
     @Environment(\.dismiss) private var dismiss
@@ -215,8 +184,6 @@ struct ExportSheet: View {
         switch format {
         case .zip:
             return "One zip archive of Markdown files, in the folders of the current sort: \(layoutNote) Works with Obsidian, Logseq and any text editor."
-        case .markdown:
-            return "A folder of Markdown files, in the folders of the current sort: \(layoutNote)"
         case .document:
             return "One Markdown file with every quote, a table of contents, and a heading for each folder of the current sort. Audio clips are not included."
         case .csv:
@@ -248,11 +215,11 @@ struct ExportSheet: View {
                 .listRowSeparatorTint(theme.separator)
             }
             .themedScreen()
-            .navigationTitle(mode == .delete ? "Export and delete" : "Export")
+            .navigationTitle("Export")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button(isFinished ? "Done" : "Cancel") { close() }
+                    Button(isFinished ? "Done" : "Cancel") { dismiss() }
                         .disabled(job.isBusy)
                 }
             }
@@ -273,7 +240,7 @@ struct ExportSheet: View {
                 ShareSheet(url: url) { completed, error in
                     Task { @MainActor in
                         showShare = false
-                        await job.shared(completed: completed, error: error, mode: mode, model: model)
+                        job.shared(completed: completed, error: error)
                     }
                 }
                 .presentationDetents([.medium, .large])
@@ -303,7 +270,7 @@ struct ExportSheet: View {
             default:
                 Text(scope)
                 if job.leftOut > 0 {
-                    Text("\(job.leftOut) not transcribed yet \(job.leftOut == 1 ? "is" : "are") left out, and will not be deleted.")
+                    Text("\(job.leftOut) not transcribed yet \(job.leftOut == 1 ? "is" : "are") left out.")
                         .font(.footnote).foregroundStyle(.secondary)
                 }
             }
@@ -311,16 +278,6 @@ struct ExportSheet: View {
             Text("What is exported")
         } footer: {
             Text("The export covers what the Snips screen was showing: the tab you were on, your search and your filters.")
-        }
-
-        if mode == .delete && !isFinished {
-            Section {
-                Label(
-                    "After the export has been shared or saved, these snips and their audio are deleted from this phone. The export is then the only copy, so send it somewhere that keeps it. This can't be undone.",
-                    systemImage: "exclamationmark.triangle"
-                )
-                .foregroundStyle(.red)
-            }
         }
 
         Section {
@@ -331,7 +288,7 @@ struct ExportSheet: View {
                 Label("Choose where to send it…", systemImage: "square.and.arrow.up").foregroundStyle(.secondary)
             case .finished(let message):
                 Label(message, systemImage: "checkmark.circle")
-                Button("Done") { close() }
+                Button("Done") { dismiss() }
             case .failed(let message):
                 Text(message).foregroundStyle(.orange)
                 if job.snips.isEmpty {
@@ -348,7 +305,7 @@ struct ExportSheet: View {
     }
 
     private var startButton: some View {
-        Button(mode == .delete ? "Export and delete" : "Export", role: mode == .delete ? .destructive : nil) {
+        Button("Export") {
             Task {
                 if await job.build(model, format: format, includeClips: format.takesClips && includeClips, details: details) {
                     showShare = true
@@ -356,11 +313,5 @@ struct ExportSheet: View {
             }
         }
         .disabled(job.isBusy || job.snips.isEmpty)
-    }
-
-    private func close() {
-        let exported = isFinished
-        dismiss()
-        if exported { onDone() }
     }
 }

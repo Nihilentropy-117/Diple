@@ -616,6 +616,20 @@ final class AppModel: ObservableObject {
         return true
     }
 
+    /// Discard several snips at once: all of them, or none. False when the phone could not save the change.
+    @discardableResult
+    func deleteSnips(ids: [String]) async -> Bool {
+        do {
+            try await snipStore.forget(ids: ids)
+        } catch {
+            snipNotSaved("The snips could not be deleted.", error)
+            return false
+        }
+        AppLog.note("snip", "\(ids.count) snips deleted from the Snips screen")
+        await snipsChanged()
+        return true
+    }
+
     /// Transcribe further out on either side of a snip's transcript, from the book's audio, and
     /// rebuild the snip's text from the whole wider transcript. The snip's edges stay put.
     func extendSnip(id: String, before: Double, after: Double) async throws -> SnipDetail {

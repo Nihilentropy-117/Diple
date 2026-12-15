@@ -42,6 +42,13 @@ final class SnipBrowser: ObservableObject {
         arrange()
     }
 
+    /// Delete every snip the screen is showing.
+    func deleteShown(_ model: AppModel) async {
+        let ids = shown.map(\.id)
+        guard !ids.isEmpty, await model.deleteSnips(ids: ids) else { return }
+        await load(model)
+    }
+
     private func arrange() {
         shown = filter.apply(showSaved ? saved : toReview)
         tree = SnipBrowse.tree(shown, sort: sort)
@@ -61,7 +68,8 @@ struct SnipsView: View {
 
     @StateObject private var browser = SnipBrowser()
     @State private var searchTask: Task<Void, Never>?
-    @State private var exportMode: ExportMode?
+    @State private var exporting = false
+    @State private var confirmingDelete = false
     @State private var choosingRange = false
 
     /// Folders to open when the sort nests and nothing is searched. A search lays every match out
@@ -117,14 +125,21 @@ struct SnipsView: View {
         }
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) { arrangeMenu }
-            ToolbarItem(placement: .topBarTrailing) { exportMenu }
+            ToolbarItem(placement: .topBarTrailing) { exportButton }
+            // Apart from the others, so it is not pressed by a slip of the thumb.
+            ToolbarItem(placement: .topBarLeading) { deleteButton }
         }
-        .sheet(item: $exportMode) { mode in
-            ExportSheet(mode: mode, saved: browser.showSaved, query: browser.search, filter: browser.filter, sort: browser.sort) {
-                Task { await browser.load(model) }
+        .confirmationDialog(deleteTitle, isPresented: $confirmingDelete, titleVisibility: .visible) {
+            Button(deleteTitle, role: .destructive) {
+                Task { await browser.deleteShown(model) }
             }
-            .environmentObject(model)
-            .themed(Theme.named(model.settings.theme))
+        } message: {
+            Text("\(deleteScope) These snips and their audio are removed from this phone. Anything not exported is gone for good.")
+        }
+        .sheet(isPresented: $exporting) {
+            ExportSheet(saved: browser.showSaved, query: browser.search, filter: browser.filter, sort: browser.sort)
+                .environmentObject(model)
+                .themed(Theme.named(model.settings.theme))
         }
         .sheet(isPresented: $choosingRange) {
             DateRangeSheet(period: browser.filter.period) { from, to in
@@ -335,22 +350,37 @@ struct SnipsView: View {
         .accessibilityLabel("Sort and filter")
     }
 
-    private var exportMenu: some View {
-        Menu {
-            Button {
-                exportMode = .keep
-            } label: {
-                Label("Export…", systemImage: "square.and.arrow.up")
-            }
-            Button(role: .destructive) {
-                exportMode = .delete
-            } label: {
-                Label("Export and delete…", systemImage: "trash")
-            }
+    private var exportButton: some View {
+        Button {
+            exporting = true
         } label: {
             Image(systemName: "square.and.arrow.up")
         }
         .accessibilityLabel("Export")
+    }
+
+    /// Deletes what the screen is showing: the tab in view, narrowed by the search and the filters.
+    private var deleteButton: some View {
+        Button(role: .destructive) {
+            confirmingDelete = true
+        } label: {
+            Image(systemName: "trash")
+        }
+        .disabled(browser.shown.isEmpty)
+        .accessibilityLabel("Delete the snips shown")
+    }
+
+    private var deleteTitle: String {
+        "Delete \(browser.shown.count) snip\(browser.shown.count == 1 ? "" : "s")"
+    }
+
+    /// Which snips the delete covers, in a sentence.
+    private var deleteScope: String {
+        var parts = [browser.showSaved ? "Saved" : "To review"]
+        if !browser.search.isEmpty { parts.append("matching “\(browser.search)”") }
+        parts += browser.filter.labels()
+        let narrowed = parts.count > 1
+        return "\(narrowed ? "Only the snips showing" : "Every snip in this tab"): \(parts.joined(separator: ", "))."
     }
 }
 

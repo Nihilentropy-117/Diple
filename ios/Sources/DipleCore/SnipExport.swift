@@ -1,19 +1,18 @@
 import Foundation
 
 public enum ExportFormat: String, CaseIterable, Sendable {
-    case zip, document, markdown, csv
+    case zip, document, csv
 
     public var label: String {
         switch self {
         case .zip: return "Zip of Markdown files"
         case .document: return "One Markdown file"
-        case .markdown: return "Folder of Markdown files"
         case .csv: return "CSV file"
         }
     }
 
     /// Whether audio clips can go along.
-    public var takesClips: Bool { self == .zip || self == .markdown }
+    public var takesClips: Bool { self == .zip }
 }
 
 /// The snips of one book or one podcast episode, in listening order.
