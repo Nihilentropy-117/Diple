@@ -3,9 +3,9 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 enum ExportMode: String, Identifiable {
-    /// Export and leave everything on the server.
+    /// Export and keep every snip.
     case keep
-    /// Export, then delete what was exported from the server.
+    /// Export, then delete what was exported from the phone.
     case delete
 
     var id: String { rawValue }
@@ -31,8 +31,8 @@ struct ExportedFiles: FileDocument {
     }
 }
 
-/// The work behind the export sheet: fetch every matching snip, build the files, and, for
-/// "Export and delete", remove from the server exactly what was saved.
+/// The work behind the export sheet: gather every matching snip, build the files, and, for
+/// "Export and delete", remove from the phone exactly what was saved.
 @MainActor
 final class ExportJob: ObservableObject {
     enum Phase: Equatable {
@@ -48,7 +48,7 @@ final class ExportJob: ObservableObject {
     @Published private(set) var phase: Phase = .loading
     /// Finished snips in scope, grouped by book and in listening order. Exactly these are exported.
     @Published private(set) var snips: [SnipSummary] = []
-    /// Snips in scope that are still processing or failed. They are neither exported nor deleted.
+    /// Snips in scope that are not transcribed yet. They are neither exported nor deleted.
     @Published private(set) var leftOut = 0
 
     private(set) var document: ExportedFiles?
@@ -64,26 +64,17 @@ final class ExportJob: ObservableObject {
     }
 
     func load(_ model: AppModel, saved: Bool, query: String) async {
-        guard model.diple != nil else {
-            phase = .failed("Add your Diple server in Settings.")
-            return
-        }
         phase = .loading
-        do {
-            // From the server, or from the phone's copy of it when the server is out of reach.
-            let all = try await model.allSnips(reviewed: saved, query: query)
-            let ready = all.filter(\.isReady)
-            leftOut = all.count - ready.count
-            snips = SnipExport.groups(ready).flatMap(\.snips)
-            phase = .ready
-        } catch {
-            phase = .failed(error.localizedDescription)
-        }
+        let all = await model.allSnips(reviewed: saved, query: query)
+        let ready = all.filter(\.isReady)
+        leftOut = all.count - ready.count
+        snips = SnipExport.groups(ready).flatMap(\.snips)
+        phase = .ready
     }
 
     /// Write the export into a temporary folder. True when it is ready for the save dialog.
-    func build(_ diple: DipleClient?, format: ExportFormat, includeClips: Bool) async -> Bool {
-        guard let diple, !snips.isEmpty else { return false }
+    func build(_ model: AppModel, format: ExportFormat, includeClips: Bool) async -> Bool {
+        guard !snips.isEmpty else { return false }
         cleanUp()
         phase = .working("Preparing…")
         let now = Date()
@@ -113,7 +104,7 @@ final class ExportJob: ObservableObject {
                 if includeClips {
                     let clips = folder.appendingPathComponent("clips", isDirectory: true)
                     try files.createDirectory(at: clips, withIntermediateDirectories: true)
-                    try await downloadClips(diple, into: clips)
+                    try await cutClips(model, into: clips)
                 }
                 document = ExportedFiles(url: folder)
                 contentType = .folder
@@ -128,22 +119,12 @@ final class ExportJob: ObservableObject {
         }
     }
 
-    /// Four at a time. One missing clip fails the whole export: with "Export and delete" a clip
-    /// left out here would be gone for good.
-    private func downloadClips(_ diple: DipleClient, into folder: URL) async throws {
-        let total = snips.count
-        var done = 0
-        while done < total {
-            phase = .working("Downloading clips: \(done) of \(total)")
-            let batch = Array(snips[done..<min(done + 4, total)])
-            try await withThrowingTaskGroup(of: Void.self) { group in
-                for snip in batch {
-                    let target = folder.appendingPathComponent(SnipExport.clipFileName(snip))
-                    group.addTask { try await diple.downloadClip(id: snip.id, to: target) }
-                }
-                try await group.waitForAll()
-            }
-            done += batch.count
+    /// Each clip is cut from the audio kept with its snip. One missing clip fails the whole
+    /// export: with "Export and delete" a clip left out here would be gone for good.
+    private func cutClips(_ model: AppModel, into folder: URL) async throws {
+        for (i, snip) in snips.enumerated() {
+            phase = .working("Cutting clips: \(i) of \(snips.count)")
+            try await model.exportClip(for: snip, to: folder.appendingPathComponent(SnipExport.clipFileName(snip)))
         }
     }
 
@@ -167,28 +148,11 @@ final class ExportJob: ObservableObject {
                 phase = .finished("Exported \(count).")
                 return
             }
-            var failures = 0
-            var reason = ""
-            // One at a time: each delete rewrites a file beside the audio on the server.
-            // With no server the deletes are queued on the phone and sent when it is back.
             for (i, snip) in snips.enumerated() {
                 phase = .working("Deleting \(i + 1) of \(snips.count)")
-                do {
-                    try await model.deleteSnip(id: snip.id)
-                } catch {
-                    failures += 1
-                    reason = error.localizedDescription
-                }
+                await model.deleteSnip(id: snip.id)
             }
-            let queued = snips.filter { model.unsyncedSnips.contains($0.id) }.count
-            if failures == 0 && queued > 0 {
-                phase = .finished("Exported \(count). The server is out of reach, so they are deleted from it when it is back.")
-            } else if failures == 0 {
-                phase = .finished("Exported and deleted \(count).")
-            } else {
-                phase = .finished(
-                    "Exported \(count). Deleted \(snips.count - failures); \(failures) could not be deleted and are still on the server. \(reason)")
-            }
+            phase = .finished("Exported and deleted \(count).")
         }
     }
 
@@ -288,7 +252,7 @@ struct ExportSheet: View {
             default:
                 Text(scope)
                 if job.leftOut > 0 {
-                    Text("\(job.leftOut) still processing or failed \(job.leftOut == 1 ? "is" : "are") left out, and will not be deleted.")
+                    Text("\(job.leftOut) not transcribed yet \(job.leftOut == 1 ? "is" : "are") left out, and will not be deleted.")
                         .font(.footnote).foregroundStyle(.secondary)
                 }
             }
@@ -301,7 +265,7 @@ struct ExportSheet: View {
         if mode == .delete && !isFinished {
             Section {
                 Label(
-                    "After the export is saved, these snips and their audio clips are deleted from the server. This can't be undone.",
+                    "After the export is saved, these snips and their audio are deleted from this phone. The export is then the only copy. This can't be undone.",
                     systemImage: "exclamationmark.triangle"
                 )
                 .foregroundStyle(.red)
@@ -335,7 +299,7 @@ struct ExportSheet: View {
     private var startButton: some View {
         Button(mode == .delete ? "Export and delete" : "Export", role: mode == .delete ? .destructive : nil) {
             Task {
-                if await job.build(model.diple, format: format, includeClips: format == .markdown && includeClips) {
+                if await job.build(model, format: format, includeClips: format == .markdown && includeClips) {
                     showExporter = true
                 }
             }

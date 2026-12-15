@@ -3,8 +3,8 @@ import DipleCore
 import Foundation
 import Network
 
-/// App-wide state: settings, server clients, the cached library, the snip queue, and the glue
-/// between the player and the servers.
+/// App-wide state: settings, the Audiobookshelf client, the cached library, the snips, and the
+/// glue between the player and all of those.
 @MainActor
 final class AppModel: ObservableObject {
     @Published var settings: AppSettings {
@@ -22,16 +22,13 @@ final class AppModel: ObservableObject {
     @Published var absToken: String {
         didSet { Keychain.set(absToken, for: "abs-token") }
     }
-    @Published var dipleToken: String {
-        didSet { Keychain.set(dipleToken, for: "diple-token") }
-    }
     @Published var openAIKey: String {
         didSet { Keychain.set(openAIKey, for: "openai-key") }
     }
-    /// Ids of snips the phone is transcribing right now.
+    /// Ids of snips being cut and transcribed right now.
     @Published private(set) var transcribing: Set<String> = []
-    /// Snips made on this phone that the server does not have yet.
-    @Published private(set) var pending: [PendingSnip] = []
+    /// Goes up whenever a snip is added, changed or removed, so open lists know to reload.
+    @Published private(set) var snipRevision = 0
     /// The last library listing that loaded, from the network or from disk.
     @Published private(set) var library: LibrarySnapshot?
     /// True when the last attempt to reach Audiobookshelf failed and the cached copy is showing.
@@ -47,15 +44,12 @@ final class AppModel: ObservableObject {
     let downloads = Downloads()
     let dictation = NoteDictation()
 
-    /// Ids of snips with edits made on this phone that the server has not taken yet.
-    @Published private(set) var unsyncedSnips: Set<String> = []
-
-    private let queue: SnipQueue
     private let store: LibraryStore
-    /// The server's snips as last seen, and the edits waiting to go back.
+    /// Every snip, with its transcript and audio. The phone holds the only copy.
     private let snipStore: SnipStore
-    private var syncingSnips = false
-    private var lastSnipSync: Date?
+    /// Downloads that snips still waiting to be transcribed will be cut from.
+    private var unfinishedKeys: Set<String> = []
+    private var retryingSnips = false
     private var positions: [String: LocalPosition]
     /// Item id to when this phone last played it; drives the "recently played" sorts.
     @Published private(set) var lastPlayed: [String: Date]
@@ -72,7 +66,8 @@ final class AppModel: ObservableObject {
         let loaded = defaults.data(forKey: Self.settingsKey).flatMap { try? JSONDecoder().decode(AppSettings.self, from: $0) }
         settings = loaded ?? AppSettings()
         absToken = Keychain.get("abs-token")
-        dipleToken = Keychain.get("diple-token")
+        // Left over from builds that talked to a Diple server.
+        Keychain.set("", for: "diple-token")
         openAIKey = Keychain.get("openai-key")
         positions =
             defaults.data(forKey: Self.positionsKey).flatMap { try? JSONDecoder().decode([String: LocalPosition].self, from: $0) } ?? [:]
@@ -80,9 +75,10 @@ final class AppModel: ObservableObject {
             defaults.data(forKey: Self.lastPlayedKey).flatMap { try? JSONDecoder().decode([String: Date].self, from: $0) } ?? [:]
 
         let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-        queue = SnipQueue(file: support.appendingPathComponent("snip-queue.json"))
         store = LibraryStore(directory: support.appendingPathComponent("Library", isDirectory: true))
-        snipStore = SnipStore(directory: support.appendingPathComponent("Snips", isDirectory: true))
+        snipStore = SnipStore(
+            directory: support.appendingPathComponent("Snips", isDirectory: true),
+            legacyQueue: support.appendingPathComponent("snip-queue.json"))
         library = store.loadSnapshot()
 
         player.settings = settings
@@ -99,7 +95,7 @@ final class AppModel: ObservableObject {
             return true
         }
 
-        // Coming back into coverage is the moment to send whatever queued up and refresh the library.
+        // Coming back into coverage is the moment to finish snips that needed the network and refresh the library.
         monitor.pathUpdateHandler = { [weak self] path in
             guard path.status == .satisfied else { return }
             Task { @MainActor in await self?.becameReachable() }
@@ -107,21 +103,16 @@ final class AppModel: ObservableObject {
         monitor.start(queue: DispatchQueue(label: "diple.network"))
 
         Task {
-            await self.flush()
+            await self.retryUnfinishedSnips()
             self.enforceCap()
         }
     }
 
-    // MARK: Servers
+    // MARK: Audiobookshelf
 
     var abs: ABSClient? {
         guard let url = settings.absURL, !absToken.isEmpty else { return nil }
         return ABSClient(baseURL: url, token: absToken)
-    }
-
-    var diple: DipleClient? {
-        guard let url = settings.dipleURL else { return nil }
-        return DipleClient(baseURL: url, token: dipleToken)
     }
 
     var isConfigured: Bool { abs != nil }
@@ -130,8 +121,7 @@ final class AppModel: ObservableObject {
     var connectionID: String { "\(settings.absAddress)|\(absToken.count)|\(absToken.hashValue)" }
 
     private func becameReachable() async {
-        await flush()
-        await syncSnips(force: true)
+        await retryUnfinishedSnips()
         if offline {
             await refreshLibrary()
         }
@@ -139,8 +129,7 @@ final class AppModel: ObservableObject {
 
     /// Called when the app comes to the foreground.
     func becameActive() async {
-        await flush()
-        await syncSnips(force: true)
+        await retryUnfinishedSnips()
         await refreshLibrary()
     }
 
@@ -314,53 +303,50 @@ final class AppModel: ObservableObject {
                     itemID: info.itemID, episodeID: info.episodeID, currentTime: position, duration: info.duration)
             }
         }
-        // Playback ticks double as retry ticks for queued snips and queued edits.
-        if !pending.isEmpty || !unsyncedSnips.isEmpty {
-            Task { await flush() }
-        }
     }
 
     // MARK: Snips
+    //
+    // The phone does all of it: cuts the audio around the press out of the book, turns it into
+    // words, snaps the snip to whole sentences, and keeps the result. Nothing is uploaded.
 
     private func snipped(_ info: NowPlaying, at position: Double) {
         let request = SnipRequest(
             itemID: info.itemID, episodeID: info.episodeID, position: position, capture: settings.captureSeconds)
+        // For an episode the player's "author" line is the show.
+        let media =
+            info.episodeID == nil
+            ? SnipSummary.Media(title: info.title, author: info.author, episodeTitle: nil)
+            : SnipSummary.Media(title: info.author, author: nil, episodeTitle: info.title)
         let wantsNote = settings.dictateNote && !dictation.isListening
         let wasPlaying = player.isPlaying
-        let job = transcriptionJob(for: info, at: position)
         show("Snipped at \(formatTime(position))")
         Task {
-            // On disk first, then the network: a snip is never only in memory.
-            // One that is waiting for its spoken note or its transcript is held back from upload.
-            let held = wantsNote || job != nil
-            await queue.add(PendingSnip(request: request, title: info.title, awaitingNote: held))
-            pending = await queue.pending
-            var note: String?
-            if wantsNote {
-                note = await takeNote(resume: wasPlaying)
+            // On disk first: a snip is never only in memory.
+            await snipStore.add(SnipSummary(pressed: request, media: media))
+            await snipsChanged()
+            if wantsNote, let note = await takeNote(resume: wasPlaying) {
+                _ = try? await snipStore.update(id: request.id, SnipUpdate(note: note))
+                await snipsChanged()
             }
-            if let job {
-                transcribing.insert(request.id)
-                if let made = await transcribe(job) {
-                    await queue.setTranscript(id: request.id, window: made.window, quote: made.quote)
-                }
-                transcribing.remove(request.id)
-            }
-            if held {
-                await queue.setNote(id: request.id, note: note)
-                pending = await queue.pending
-            }
-            await flush()
+            await process(request.id)
         }
     }
 
-    // MARK: Transcribing from the phone
+    private func snipsChanged() async {
+        let waiting = await snipStore.unfinished
+        unfinishedKeys = Set(
+            waiting.compactMap { row in
+                row.source.map { mediaKey(itemID: $0.absItemID, episodeID: $0.absEpisodeID) }
+            })
+        snipRevision += 1
+    }
 
-    /// One stretch of a downloaded file to turn into words, and who does it.
-    private struct TranscriptionJob {
-        let file: URL
-        let plan: SnipWindowPlan
-        let mode: SnipTranscription
+    /// A failure as one sentence for the screen.
+    private static func reason(_ error: Error) -> String {
+        let text =
+            (error as? SnipTranscriber.Failure)?.message ?? (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+        return text.prefix(1).uppercased() + text.dropFirst()
     }
 
     /// The OpenAI-compatible server typed into Settings, when there is one.
@@ -368,54 +354,107 @@ final class AppModel: ObservableObject {
         OpenAITranscriber(address: settings.openAIAddress, key: openAIKey, model: settings.openAIModel)
     }
 
-    /// What the phone should transcribe for a press, or nil to leave the words to the Diple server:
-    /// when that is the setting, when the item is streamed rather than downloaded, or when the
-    /// chosen recognizer has not been set up.
-    private func transcriptionJob(for info: NowPlaying, at position: Double) -> TranscriptionJob? {
-        let mode = settings.transcription
-        switch mode {
-        case .server: return nil
-        case .openAI: guard openAI != nil else { return nil }
-        case .localHigh, .localLow: guard SnipTranscriber.isAuthorized else { return nil }
+    /// The audio files a snip's item is made of: the downloaded copies when they are on the
+    /// phone, otherwise the originals on Audiobookshelf.
+    private func playableTracks(for row: SnipSummary) async throws -> [PlayableTrack] {
+        guard let source = row.source, !source.absItemID.isEmpty else {
+            throw SnipTranscriber.Failure(message: "this snip doesn't say which book or episode it came from.")
         }
-        guard let tracks = downloads.localTracks(key: info.key),
-            let plan = SnipWindowPlan(position: position, tracks: tracks.map(\.track), capture: settings.captureSeconds),
-            tracks.indices.contains(plan.trackIndex)
-        else { return nil }
-        return TranscriptionJob(file: tracks[plan.trackIndex].url, plan: plan, mode: mode)
+        let key = mediaKey(itemID: source.absItemID, episodeID: source.absEpisodeID)
+        if let local = downloads.localTracks(key: key) {
+            return local.sorted { $0.track.startOffset < $1.track.startOffset }
+        }
+        guard let abs else {
+            throw SnipTranscriber.Failure(message: "connect to Audiobookshelf, or download this item, so its audio can be read.")
+        }
+        guard let item = await detail(itemID: source.absItemID) else {
+            throw SnipTranscriber.Failure(message: "Audiobookshelf is out of reach and this item isn't downloaded.")
+        }
+        let tracks: [ABSTrack]
+        if let episodeID = source.absEpisodeID {
+            tracks = item.episodes.first { $0.id == episodeID }?.track.map { [$0] } ?? []
+        } else {
+            tracks = item.tracks
+        }
+        let playable = tracks.sorted { $0.startOffset < $1.startOffset }.compactMap { track in
+            (try? abs.trackURL(track)).map { PlayableTrack(track: track, url: $0, headers: abs.authHeaders, isLocal: false) }
+        }
+        guard !playable.isEmpty else {
+            throw SnipTranscriber.Failure(message: "Audiobookshelf has no audio for this item.")
+        }
+        return playable
     }
 
-    /// Words for the window, and the quote they give. Any failure means the Diple server transcribes.
-    private func transcribe(_ job: TranscriptionJob) async -> (window: SnipRequest.Window, quote: String?)? {
-        do {
-            let clip = try await SnipTranscriber.exportWindow(from: job.file, start: job.plan.startS, end: job.plan.endS)
-            defer { try? FileManager.default.removeItem(at: clip) }
-            let words: [TranscriptWord]
-            var language = SnipTranscriber.language
-            switch job.mode {
-            case .localHigh:
-                guard #available(iOS 26.0, *) else { return nil }
-                words = try await SnipTranscriber.transcribeHigh(file: clip)
-            case .localLow:
-                words = try await SnipTranscriber.transcribeLow(file: clip)
-            case .openAI:
-                guard let openAI else { return nil }
-                words = try await openAI.transcribe(audio: try Data(contentsOf: clip), fileName: "window.m4a", mime: "audio/mp4")
-                language = nil
-            case .server:
-                return nil
+    /// Words for one cut-out stretch of audio, timed from its start, by whatever Settings chose.
+    private func transcribe(_ audio: URL) async throws -> [TranscriptWord] {
+        switch settings.transcription {
+        case .openAI:
+            guard let openAI else {
+                throw SnipTranscriber.Failure(message: "enter the speech-to-text server's address under Transcription in Settings.")
             }
-            // Silence and a recognizer that heard nothing look alike; let the server have a go.
-            guard !words.isEmpty else { return nil }
-            let window = job.plan.window(words: words, language: language)
-            let quote = Transcript.select(window.words, press: job.plan.offsetS, capture: job.plan.captureS)?.text
-            return (window, quote)
-        } catch {
-            let reason =
-                (error as? SnipTranscriber.Failure)?.message ?? (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
-            show("Not transcribed here, the Diple server will do it: \(reason)")
-            return nil
+            return try await openAI.transcribe(audio: try Data(contentsOf: audio), fileName: "window.m4a", mime: "audio/mp4")
+        case .localHigh, .localLow:
+            guard SnipTranscriber.isAuthorized else {
+                throw SnipTranscriber.Failure(message: "pick a choice under Transcription in Settings to allow speech recognition.")
+            }
+            if settings.transcription == .localHigh, SnipTranscriber.canUseHigh, #available(iOS 26.0, *) {
+                return try await SnipTranscriber.transcribeHigh(file: audio)
+            }
+            return try await SnipTranscriber.transcribeLow(file: audio)
         }
+    }
+
+    /// Cut the audio around a snip's press, transcribe it, and keep the finished snip. A failure
+    /// is kept on the snip with its reason, and the snip is tried again later.
+    private func process(_ id: String) async {
+        guard !transcribing.contains(id), let row = await snipStore.row(id: id), !row.isReady else { return }
+        transcribing.insert(id)
+        await snipStore.setStatus("processing", id: id)
+        await snipsChanged()
+        do {
+            let tracks = try await playableTracks(for: row)
+            guard let plan = SnipWindowPlan(position: row.positionS, tracks: tracks.map(\.track), capture: row.captureS),
+                tracks.indices.contains(plan.trackIndex)
+            else {
+                throw SnipTranscriber.Failure(message: "there is no audio around that moment.")
+            }
+            let source = tracks[plan.trackIndex]
+            let audio = try await SnipTranscriber.exportWindow(from: source.url, headers: source.headers, start: plan.startS, end: plan.endS)
+            do {
+                let heard = try await transcribe(audio)
+                // Read the row again: a note may have been added while this ran.
+                let current = await snipStore.row(id: id)
+                let snip = SnipCut.finish(current ?? row, plan: plan, heard: heard, duration: source.track.duration)
+                if await snipStore.save(snip, trackStartS: source.track.startOffset) {
+                    await snipStore.keepAudio(at: audio, for: snip)
+                } else {
+                    try? FileManager.default.removeItem(at: audio)
+                }
+            } catch {
+                try? FileManager.default.removeItem(at: audio)
+                throw error
+            }
+        } catch {
+            await snipStore.setStatus("failed", error: Self.reason(error), id: id)
+        }
+        transcribing.remove(id)
+        await snipsChanged()
+    }
+
+    /// Have another go at one snip that failed.
+    func retrySnip(id: String) async {
+        await process(id)
+    }
+
+    /// Finish every snip that is not ready yet: ones that failed, and ones the app was closed on.
+    func retryUnfinishedSnips() async {
+        guard !retryingSnips else { return }
+        retryingSnips = true
+        defer { retryingSnips = false }
+        for row in await snipStore.unfinished {
+            await process(row.id)
+        }
+        await snipsChanged()
     }
 
     /// Pause, listen for a spoken note, and carry on. Any failure just means no note.
@@ -435,219 +474,97 @@ final class AppModel: ObservableObject {
         }
     }
 
-    /// Upload queued snips. Quietly does nothing when the server is unreachable.
-    func flush() async {
-        guard let diple else {
-            pending = await queue.pending
-            return
-        }
-        let delivered = await queue.flush { request in
-            _ = try await diple.createSnip(request)
-        }
-        pending = await queue.pending
-        await pushSnipEdits()
-        if delivered > 0 { lastSnipSync = nil }  // the server has new snips to fetch
-    }
-
-    // MARK: Snip sync
-    //
-    // The server is the one copy every client shares. The phone keeps its own copy of that, so
-    // snips made anywhere can be read, reviewed and exported here with no server, and sends the
-    // edits made meanwhile back in order.
-
     struct SnipLists {
         var toReview: [SnipSummary] = []
         var saved: [SnipSummary] = []
-        /// Set when the lists come from the phone's copy: when that copy was fetched.
-        var offlineSince: Date?
     }
 
-    /// The snip store, pointed at the current server.
-    private func snips(for diple: DipleClient) async -> SnipStore {
-        await snipStore.use(server: diple.baseURL.absoluteString)
-        return snipStore
+    /// Both tabs of the Snips screen.
+    func snipLists(query: String) async -> SnipLists {
+        SnipLists(
+            toReview: await snipStore.summaries(reviewed: false, query: query),
+            saved: await snipStore.summaries(reviewed: true, query: query))
     }
 
-    /// Send edits made while the server was out of reach.
-    private func pushSnipEdits() async {
-        guard let diple else { return }
-        let store = await snips(for: diple)
-        guard await !store.pendingEdits.isEmpty else {
-            if !unsyncedSnips.isEmpty { unsyncedSnips = [] }
-            return
-        }
-        let result = await store.flush(
-            update: { id, change in try await diple.update(id: id, change) },
-            delete: { id in try await diple.delete(id: id) })
-        unsyncedSnips = await store.unsynced
-        if let reason = result.rejected.last {
-            show("The server refused a change made offline: \(reason)")
-        }
+    /// Every snip in one tab, for export.
+    func allSnips(reviewed: Bool, query: String) async -> [SnipSummary] {
+        await snipStore.summaries(reviewed: reviewed, query: query)
     }
 
-    /// Bring the phone's copy level with the server: push waiting edits, then fetch every snip,
-    /// the transcript of each one that changed, and the audio for the ones still to review.
-    /// Without `force` it does nothing when it last ran under a minute ago.
-    func syncSnips(force: Bool = false) async {
-        guard let diple, !syncingSnips else { return }
-        if !force, let last = lastSnipSync, Date().timeIntervalSince(last) < 60 { return }
-        syncingSnips = true
-        defer { syncingSnips = false }
-        let store = await snips(for: diple)
-        await pushSnipEdits()
-        guard let all = try? await diple.all() else { return }
-        await store.replaceList(all)
-        lastSnipSync = Date()
-        for row in all where row.isReady {
-            if await store.needsDetail(row) {
-                do {
-                    await store.save(try await diple.snip(id: row.id))
-                } catch let error as APIError where error.isUnreachable {
-                    return
-                } catch {
-                    continue
-                }
-            }
-            if !row.isReviewed, let kept = await store.detail(id: row.id) {
-                await keepAudio(for: kept, from: diple)
-            }
-        }
-    }
-
-    private func keepAudio(for snip: SnipDetail, from diple: DipleClient) async {
-        guard snip.window != nil, await snipStore.audio(for: snip) == nil else { return }
-        if let data = try? await diple.windowAudio(id: snip.id) {
-            await snipStore.saveAudio(data, for: snip)
-        }
-    }
-
-    /// Every snip in one tab, for export: from the server, or the phone's copy without it.
-    func allSnips(reviewed: Bool, query: String) async throws -> [SnipSummary] {
-        guard let diple else { throw APIError.transport("the Diple server isn't set up") }
-        let store = await snips(for: diple)
-        await pushSnipEdits()
-        if unsyncedSnips.isEmpty {
-            do {
-                return try await diple.all(reviewed: reviewed, query: query)
-            } catch let error as APIError where error.isUnreachable {
-                guard await store.savedAt != nil else { throw error }
-            }
-        }
-        return await store.summaries(reviewed: reviewed, query: query)
-    }
-
-    /// Both tabs of the Snips screen. Falls back to the phone's copy when the server is out of
-    /// reach, and uses it too while edits are still waiting, so those edits stay visible.
-    func snipLists(query: String) async throws -> SnipLists {
-        guard let diple else { return SnipLists() }
-        let store = await snips(for: diple)
-        await pushSnipEdits()
-        if unsyncedSnips.isEmpty {
-            do {
-                async let open = diple.recent(limit: 200, reviewed: false, query: query)
-                async let kept = diple.recent(limit: 200, reviewed: true, query: query)
-                let lists = SnipLists(toReview: try await open, saved: try await kept)
-                Task { await syncSnips() }
-                return lists
-            } catch let error as APIError where error.isUnreachable {
-                guard await store.savedAt != nil else { throw error }
-            }
-        } else {
-            Task { await syncSnips() }
-        }
-        return SnipLists(
-            toReview: await store.summaries(reviewed: false, query: query),
-            saved: await store.summaries(reviewed: true, query: query),
-            offlineSince: await store.savedAt)
-    }
-
-    /// A book's snips, from the server or the phone's copy.
+    /// A book's snips.
     func snips(itemID: String) async -> [SnipSummary] {
-        guard let diple else { return [] }
-        let store = await snips(for: diple)
-        if unsyncedSnips.isEmpty, let list = try? await diple.snips(itemID: itemID, episodeID: nil) {
-            return list
-        }
-        return await store.summaries(itemID: itemID)
+        await snipStore.summaries(itemID: itemID)
     }
 
-    /// One snip for the review screen. `offline` is true when it is the phone's copy.
-    func snipDetail(id: String) async throws -> (snip: SnipDetail, offline: Bool) {
-        guard let diple else { throw APIError.transport("the Diple server isn't set up") }
-        let store = await snips(for: diple)
-        await pushSnipEdits()
-        do {
-            let fresh = try await diple.snip(id: id)
-            await store.save(fresh)
-            // Edits still waiting are shown on top of what the server has.
-            if unsyncedSnips.contains(id), let merged = await store.detail(id: id) {
-                return (merged, true)
-            }
-            return (fresh, false)
-        } catch let error as APIError where error.isUnreachable {
-            guard let kept = await store.detail(id: id) else { throw error }
-            return (kept, true)
-        }
+    /// One snip for the review screen. nil when it has been discarded.
+    func snipDetail(id: String) async -> SnipDetail? {
+        await snipStore.detail(id: id)
     }
 
-    /// Keep a snip the server just sent, e.g. after its transcript was widened.
-    func keepSnip(_ snip: SnipDetail) async {
-        guard let diple else { return }
-        await snips(for: diple).save(snip)
-    }
-
-    /// Where the review screen's audio plays from: the phone's copy when there is one. Otherwise
-    /// the server, and a copy is fetched for next time.
+    /// The audio of a snip's transcript window, when it is on the phone.
     func snipAudioURL(_ snip: SnipDetail) async -> URL? {
-        guard snip.window != nil else { return nil }
-        if let local = await snipStore.audio(for: snip) { return local }
-        guard let diple else { return nil }
-        Task { await keepAudio(for: snip, from: diple) }
-        return diple.windowAudioURL(id: snip.id)
+        await snipStore.audio(for: snip)
     }
 
-    /// Change a snip. With no server the change is applied to the phone's copy and queued;
-    /// `offline` says so. Errors are the server refusing the change.
-    func updateSnip(id: String, _ change: SnipUpdate) async throws -> (snip: SnipDetail, offline: Bool) {
-        guard let diple else { throw APIError.transport("the Diple server isn't set up") }
-        let store = await snips(for: diple)
-        // Edits apply in order: anything already waiting for this snip must go first.
-        await pushSnipEdits()
-        if !unsyncedSnips.contains(id) {
-            do {
-                let fresh = try await diple.update(id: id, change)
-                await store.save(fresh)
-                return (fresh, false)
-            } catch let error as APIError where error.isUnreachable {
-                guard await store.detail(id: id) != nil else { throw error }
-            }
-        }
-        await store.enqueue(SnipEdit(snipID: id, update: change))
-        unsyncedSnips = await store.unsynced
-        guard let local = await store.detail(id: id) else {
-            throw APIError.transport("this snip isn't saved on the phone")
-        }
-        return (local, true)
+    /// Change a snip. Throws when the change makes no sense, such as edges half a second apart.
+    func updateSnip(id: String, _ change: SnipUpdate) async throws -> SnipDetail {
+        let fresh = try await snipStore.update(id: id, change)
+        await snipsChanged()
+        return fresh
     }
 
-    /// Discard a snip, now or as soon as the server is back.
-    func deleteSnip(id: String) async throws {
-        guard let diple else { throw APIError.transport("the Diple server isn't set up") }
-        let store = await snips(for: diple)
+    func deleteSnip(id: String) async {
+        await snipStore.forget(id: id)
+        await snipsChanged()
+    }
+
+    /// Transcribe further out on either side of a snip's transcript, from the book's audio, and
+    /// rebuild the snip's text from the whole wider transcript. The snip's edges stay put.
+    func extendSnip(id: String, before: Double, after: Double) async throws -> SnipDetail {
+        guard let row = await snipStore.row(id: id), let snip = await snipStore.detail(id: id), let window = snip.window else {
+            throw SnipStore.Failure(message: "This snip has no transcript yet.")
+        }
         do {
-            try await diple.delete(id: id)
-            await store.forget(id: id)
-        } catch APIError.http(status: 404, message: _) {
-            await store.forget(id: id)
-        } catch let error as APIError where error.isUnreachable {
-            await store.enqueue(SnipEdit(snipID: id, update: nil))
+            let tracks = try await playableTracks(for: row)
+            let trackStart = row.file?.trackStartS ?? 0
+            guard let source = tracks.min(by: { ($0.track.startOffset - trackStart).magnitude < ($1.track.startOffset - trackStart).magnitude })
+            else {
+                throw SnipTranscriber.Failure(message: "the audio this snip was cut from can't be found.")
+            }
+            let duration = source.track.duration > 0 ? source.track.duration : (snip.file?.durationS ?? 0)
+            let wider = try SnipCut.widen(window, before: before, after: after, duration: duration)
+            let audio = try await SnipTranscriber.exportWindow(from: source.url, headers: source.headers, start: wider.startS, end: wider.endS)
+            do {
+                let heard = try await transcribe(audio)
+                guard let current = await snipStore.detail(id: id) else {
+                    throw SnipStore.Failure(message: "This snip is no longer on the phone.")
+                }
+                let widened = SnipCut.widened(current, startS: wider.startS, endS: wider.endS, heard: heard)
+                await snipStore.save(widened)
+                await snipStore.keepAudio(at: audio, for: widened)
+                await snipsChanged()
+                return widened
+            } catch {
+                try? FileManager.default.removeItem(at: audio)
+                throw error
+            }
+        } catch {
+            throw SnipStore.Failure(message: Self.reason(error))
         }
-        unsyncedSnips = await store.unsynced
     }
 
-    func discard(_ snip: PendingSnip) async {
-        await queue.remove(id: snip.id)
-        pending = await queue.pending
+    /// Write one snip's own audio, cut from the audio kept for its transcript window, to `file`.
+    func exportClip(for snip: SnipSummary, to file: URL) async throws {
+        guard let detail = await snipStore.detail(id: snip.id), let range = SnipCut.clipRange(detail),
+            let audio = await snipStore.audio(for: detail)
+        else {
+            throw SnipStore.Failure(message: "The audio for the snip at \(formatTime(snip.itemStartS)) in \(snip.sourceLabel) isn't on this phone.")
+        }
+        do {
+            _ = try await SnipTranscriber.exportWindow(from: audio, headers: [:], start: range.start, end: range.end, to: file)
+        } catch {
+            throw SnipStore.Failure(message: Self.reason(error))
+        }
     }
 
     // MARK: Downloads
@@ -697,14 +614,11 @@ final class AppModel: ObservableObject {
     private var protectedKeys: Set<String> {
         var keys = Set(downloads.manifests.values.filter(\.pinned).map(\.id))
         if let playing = player.nowPlaying { keys.insert(playing.key) }
-        for snip in pending {
-            keys.insert(mediaKey(itemID: snip.request.source.absItemID, episodeID: snip.request.source.absEpisodeID))
-        }
-        return keys
+        return keys.union(unfinishedKeys)
     }
 
     /// For each show set to auto-download: fetch its newest episodes and tidy away older ones
-    /// that were fetched automatically. Runs while the app is open and the server is in reach.
+    /// that were fetched automatically. Runs while the app is open and Audiobookshelf is in reach.
     func runAutoDownloads() async {
         guard let abs, !autoDownloading, !settings.autoDownloadShows.isEmpty else { return }
         autoDownloading = true

@@ -7,7 +7,7 @@ public struct CacheEntry: Equatable, Sendable {
     public let finished: Bool
     public let lastPlayed: Date?
     public let downloadedAt: Date
-    /// Playing now, pinned, or holding a snip that has not uploaded: never removed automatically.
+    /// Playing now, pinned, or holding a snip still waiting to be transcribed: never removed automatically.
     public let protected: Bool
 
     public init(key: String, bytes: Int64, finished: Bool, lastPlayed: Date?, downloadedAt: Date, protected: Bool) {

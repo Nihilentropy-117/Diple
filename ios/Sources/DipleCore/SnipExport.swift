@@ -224,7 +224,7 @@ public enum SnipExport {
         return String(format: "%04d-%02d-%02d", c.year ?? 0, c.month ?? 0, c.day ?? 0)
     }
 
-    /// Server timestamps are RFC 3339, with or without fractions of a second.
+    /// Timestamps are RFC 3339, with or without fractions of a second.
     static func parseDate(_ value: String) -> Date? {
         let plain = ISO8601DateFormatter()
         plain.formatOptions = [.withInternetDateTime]

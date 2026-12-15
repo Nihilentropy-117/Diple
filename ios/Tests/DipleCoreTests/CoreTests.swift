@@ -113,7 +113,7 @@ final class SettingsTests: XCTestCase {
 }
 
 final class ModelTests: XCTestCase {
-    func testSnipRequestMatchesTheContract() throws {
+    func testSnipRequestKeepsItsShapeOnDisk() throws {
         let id = UUID(uuidString: "E621E1F8-C36C-495A-93FC-0C247A3E6E5F")!
         let when = Date(timeIntervalSince1970: 1_797_170_400)
         let req = SnipRequest(id: id, itemID: "li_1", episodeID: "ep_2", position: 1234.56789, pressedAt: when, capture: 30)
@@ -174,73 +174,6 @@ final class ChimeTests: XCTestCase {
         let seconds = Double(dataSize / 2) / Double(ChimeWAV.sampleRate)
         XCTAssertEqual(seconds, 0.25, accuracy: 0.01)
     }
-}
-
-final class SnipQueueTests: XCTestCase {
-    func tempFile() -> URL {
-        FileManager.default.temporaryDirectory.appendingPathComponent("diple-queue-\(UUID().uuidString).json")
-    }
-
-    func snip(_ pos: Double) -> PendingSnip {
-        PendingSnip(request: SnipRequest(itemID: "li_1", episodeID: nil, position: pos), title: "Book")
-    }
-
-    func testQueueSurvivesRestartAndFlushesInOrder() async {
-        let file = tempFile()
-        let q = SnipQueue(file: file)
-        await q.add(snip(10))
-        await q.add(snip(20))
-
-        let reopened = SnipQueue(file: file)
-        let restored = await reopened.pending
-        XCTAssertEqual(restored.map(\.request.positionS), [10, 20])
-
-        let sent = Recorder()
-        let delivered = await reopened.flush { req in await sent.add(req.positionS) }
-        XCTAssertEqual(delivered, 2)
-        let order = await sent.values
-        XCTAssertEqual(order, [10, 20])
-        let left = await SnipQueue(file: file).pending
-        XCTAssertTrue(left.isEmpty)
-    }
-
-    func testOfflineKeepsEverythingAndRecordsTheError() async {
-        let q = SnipQueue(file: tempFile())
-        await q.add(snip(10))
-        await q.add(snip(20))
-        let delivered = await q.flush { _ in throw APIError.transport("offline") }
-        XCTAssertEqual(delivered, 0)
-        let pending = await q.pending
-        XCTAssertEqual(pending.count, 2)
-        XCTAssertEqual(pending[0].attempts, 1)
-        XCTAssertEqual(pending[1].attempts, 0, "the run stops at the first failure")
-        XCTAssertNotNil(pending[0].lastError)
-    }
-
-    func testRejectedRequestIsDroppedButOthersStillGo() async {
-        let q = SnipQueue(file: tempFile())
-        await q.add(snip(10))
-        await q.add(snip(20))
-        let delivered = await q.flush { req in
-            if req.positionS == 10 { throw APIError.http(status: 400, message: "bad") }
-        }
-        XCTAssertEqual(delivered, 1)
-        let pending = await q.pending
-        XCTAssertTrue(pending.isEmpty)
-    }
-
-    func testBadTokenIsRetryable() async {
-        let q = SnipQueue(file: tempFile())
-        await q.add(snip(10))
-        _ = await q.flush { _ in throw APIError.http(status: 401, message: "") }
-        let pending = await q.pending
-        XCTAssertEqual(pending.count, 1, "a wrong token is fixable in settings, so the snip must wait")
-    }
-}
-
-actor Recorder {
-    var values: [Double] = []
-    func add(_ v: Double) { values.append(v) }
 }
 
 final class LibraryTests: XCTestCase {
@@ -497,76 +430,6 @@ final class TranscriptTests: XCTestCase {
     }
 }
 
-final class HeldSnipTests: XCTestCase {
-    func tempFile() -> URL {
-        FileManager.default.temporaryDirectory.appendingPathComponent("diple-queue-\(UUID().uuidString).json")
-    }
-
-    func snip(_ pos: Double, held: Bool = false) -> PendingSnip {
-        PendingSnip(request: SnipRequest(itemID: "li_1", episodeID: nil, position: pos), title: "Book", awaitingNote: held)
-    }
-
-    func testHeldSnipWaitsWhileLaterOnesUpload() async {
-        let q = SnipQueue(file: tempFile())
-        let held = snip(10, held: true)
-        await q.add(held)
-        await q.add(snip(20))
-
-        let sent = Recorder()
-        let delivered = await q.flush { req in await sent.add(req.positionS) }
-        XCTAssertEqual(delivered, 1)
-        let firstRun = await sent.values
-        XCTAssertEqual(firstRun, [20])
-        let left = await q.pending
-        XCTAssertEqual(left.map(\.id), [held.id])
-    }
-
-    func testSetNoteReleasesTheSnipWithItsNote() async {
-        let q = SnipQueue(file: tempFile())
-        let held = snip(10, held: true)
-        await q.add(held)
-        await q.setNote(id: held.id, note: "  for the talk \n")
-
-        let notes = NoteRecorder()
-        let delivered = await q.flush { req in await notes.add(req.note) }
-        XCTAssertEqual(delivered, 1)
-        let got = await notes.values
-        XCTAssertEqual(got, ["for the talk"])
-    }
-
-    func testNoNoteStillReleases() async {
-        let q = SnipQueue(file: tempFile())
-        let held = snip(10, held: true)
-        await q.add(held)
-        await q.setNote(id: held.id, note: nil)
-        let notes = NoteRecorder()
-        let delivered = await q.flush { req in await notes.add(req.note) }
-        XCTAssertEqual(delivered, 1)
-        let got = await notes.values
-        XCTAssertEqual(got, [nil])
-    }
-
-    func testRestartClearsHolds() async {
-        let file = tempFile()
-        let q = SnipQueue(file: file)
-        await q.add(snip(10, held: true))
-        let reopened = await SnipQueue(file: file).pending
-        XCTAssertEqual(reopened.map(\.awaitingNote), [false], "a hold left by a crash must not block the snip forever")
-    }
-
-    func testQueueFromAnOlderBuildStillLoads() throws {
-        let old = #"[{"request":{"id":"a","source":{"abs_item_id":"li_1"},"position_s":5,"pressed_at":"2026-01-01T00:00:00Z"},"title":"Book","attempts":2}]"#
-        let decoded = try JSONDecoder().decode([PendingSnip].self, from: Data(old.utf8))
-        XCTAssertEqual(decoded.first?.attempts, 2)
-        XCTAssertEqual(decoded.first?.awaitingNote, false)
-    }
-}
-
-actor NoteRecorder {
-    var values: [String?] = []
-    func add(_ v: String?) { values.append(v) }
-}
-
 final class DictationEndpointerTests: XCTestCase {
     func testGivesUpWhenNothingIsSaid() {
         var e = DictationEndpointer(silence: 2, noSpeech: 5, maxLength: 30)
@@ -609,7 +472,7 @@ final class SnipExportTests: XCTestCase {
     let utc = TimeZone(identifier: "UTC")!
     let exportedAt = Date(timeIntervalSince1970: 1_797_206_400)  // 2026-12-14 00:00 UTC
 
-    /// Build a snip the way the server would send it.
+    /// Build a snip from the JSON it is kept as.
     func snip(
         id: String = UUID().uuidString.lowercased(), title: String? = "The Book", author: String? = "Last, First",
         episode: String? = nil, start: Double? = 10, end: Double? = 25, trackStart: Double? = nil, text: String? = "A quote.",
@@ -866,7 +729,7 @@ final class SnipExportTests: XCTestCase {
 }
 
 final class OfflineSnipTests: XCTestCase {
-    /// The same words as the server's own tests in snap.rs, each 0.4 s long.
+    /// Each word is 0.4 s long.
     let sample: [TranscriptWord] = [
         ("Earlier", 0.0), ("stuff.", 0.5), ("The", 10.0), ("quote", 10.5), ("starts", 11.0), ("here.", 11.5), ("It", 12.2),
         ("keeps", 12.7), ("going", 13.2), ("until", 13.7), ("now.", 14.2), ("Next", 15.0), ("thought", 15.5), ("begins.", 16.0),
@@ -894,7 +757,7 @@ final class OfflineSnipTests: XCTestCase {
         return try! JSONDecoder().decode(SnipDetail.self, from: JSONSerialization.data(withJSONObject: obj))
     }
 
-    func testRewriteMatchesTheServer() {
+    func testRewriteKeepsTimesOfUnchangedWords() {
         var w = Transcript.rewrite(sample, from: 10.0, to: 11.9, text: "The best quote begins here.")
         XCTAssertEqual(w[2], TranscriptWord(w: "The", s: 10.0, e: 10.4))
         XCTAssertEqual(w[3].w, "best")
@@ -919,146 +782,214 @@ final class OfflineSnipTests: XCTestCase {
         XCTAssertTrue(zip(w, w.dropFirst()).allSatisfy { $0.s <= $1.s })
     }
 
-    func testEditAppliesTheWayTheServerWould() {
+    func testEditCorrectsTheTranscriptAndLaterMovesReadIt() {
         let base = detail("a")
+        let when = Date(timeIntervalSince1970: 1_797_170_400)
         // Typed text corrects the transcript; a later move of the range reads the corrected words.
-        let typed = SnipEdit(snipID: "a", update: SnipUpdate(text: "The  best quote\nstarts here."))
-        let moved = SnipEdit(snipID: "a", update: SnipUpdate(startS: 10.0, endS: 14.6, reviewed: true, note: "  "))
-        let out = moved.applied(to: typed.applied(to: base))
+        let typed = SnipUpdate(text: "The  best quote\nstarts here.").applied(to: base, at: when)
+        let out = SnipUpdate(startS: 10.0, endS: 14.6, reviewed: true, note: "  ").applied(to: typed, at: when)
         XCTAssertEqual(out.text, "The best quote starts here. It keeps going until now.")
         XCTAssertEqual(out.textEdited, true)
         XCTAssertEqual(out.endS, 14.6)
-        XCTAssertEqual(out.reviewedAt, moved.madeAt)
+        XCTAssertEqual(out.reviewedAt, "2026-12-13T14:00:00Z")
+        XCTAssertEqual(out.updatedAt, "2026-12-13T14:00:00Z")
         XCTAssertNil(out.note, "a blank note is no note")
         // Typing the transcript back unchanged is not an edit.
-        XCTAssertNil(SnipEdit(snipID: "a", update: SnipUpdate(text: "The quote starts here.")).applied(to: base).textEdited)
+        XCTAssertNil(SnipUpdate(text: "The quote starts here.").applied(to: base).textEdited)
+
+        XCTAssertNil(SnipUpdate(startS: 10, endS: 14.6).problem(for: base))
+        XCTAssertNotNil(SnipUpdate(startS: 5, endS: 5.1).problem(for: base), "too short")
+        XCTAssertNotNil(SnipUpdate(endS: 101).problem(for: base), "past the end of the audio")
+        XCTAssertNil(SnipUpdate(note: "x").problem(for: SnipDetail(row: pressed("p"))), "a note needs no transcript")
+        XCTAssertNotNil(SnipUpdate(endS: 30).problem(for: SnipDetail(row: pressed("p"))))
     }
 
-    func testCopySurvivesRestartAndSearches() async {
+    func pressed(_ id: String, at position: Double = 200, item: String = "li_1") -> SnipSummary {
+        var request = SnipRequest(itemID: item, episodeID: nil, position: position, pressedAt: Date(timeIntervalSince1970: 1_797_170_400))
+        request.id = id
+        return SnipSummary(pressed: request, media: SnipSummary.Media(title: "The Book", author: "Aurelius, Marcus", episodeTitle: nil))
+    }
+
+    func audioFile(_ bytes: [UInt8] = [1, 2, 3]) -> URL {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("diple-audio-\(UUID().uuidString).m4a")
+        try! Data(bytes).write(to: file)
+        return file
+    }
+
+    func testSnipLivesOnThePhoneFromPressToReview() async throws {
         let dir = tempDir()
         let store = SnipStore(directory: dir)
-        await store.use(server: "http://one")
-        let noSave = await store.savedAt
-        XCTAssertNil(noSave)
-        await store.replaceList([row("a"), row("b", text: "Second.", reviewed: true, item: "li_2")])
-        await store.save(detail("a"))
-        await store.saveAudio(Data([1, 2, 3]), for: detail("a"))
+        await store.add(pressed("a"))
+        await store.add(pressed("a"))
+        await store.add(pressed("b", item: "li_2"))
+        var rows = await store.summaries()
+        XCTAssertEqual(rows.map(\.id), ["b", "a"], "newest first, and a press is kept once")
+        XCTAssertEqual(rows[1].status, "pending")
+        let waiting = await store.unfinished.map(\.id)
+        XCTAssertEqual(waiting, ["a", "b"], "oldest first")
+        let bare = await store.detail(id: "a")
+        XCTAssertNil(bare?.window)
+        XCTAssertEqual(bare?.isBusy, true)
 
+        // A note spoken while the snip is being transcribed survives the transcript arriving.
+        try await store.update(id: "a", SnipUpdate(note: "remember"))
+        await store.setStatus("processing", id: "a")
+
+        let plan = try XCTUnwrap(SnipWindowPlan(position: 200, tracks: [ABSTrack(index: 1, startOffset: 0, duration: 600, contentUrl: "/f", mimeType: nil, ext: "mp3")], capture: nil))
+        let heard = [("Before.", 60.0), ("The", 70.0), ("road", 70.5), ("was", 71.0), ("empty.", 71.5), ("After", 80.0)]
+            .map { TranscriptWord(w: $0.0, s: $0.1, e: $0.1 + 0.4) }
+        let rowFound = await store.row(id: "a")
+        let row = try XCTUnwrap(rowFound)
+        let made = SnipCut.finish(row, plan: plan, heard: heard, duration: 600)
+        let stored = await store.save(made, trackStartS: 0)
+        XCTAssertTrue(stored)
+        let kept = await store.keepAudio(at: audioFile(), for: made)
+        XCTAssertNotNil(kept)
+
+        // Everything is still there after a restart.
         let again = SnipStore(directory: dir)
-        await again.use(server: "http://one")
-        let open = await again.summaries(reviewed: false).map(\.id)
-        XCTAssertEqual(open, ["a"])
-        let found = await again.summaries(query: " AURELIUS ").count
-        XCTAssertEqual(found, 2)
-        let second = await again.summaries(query: "second").map(\.id)
-        XCTAssertEqual(second, ["b"])
+        let readyFound = await again.detail(id: "a")
+        let ready = try XCTUnwrap(readyFound)
+        XCTAssertTrue(ready.isReady)
+        XCTAssertEqual(ready.text, "Before. The road was empty.")
+        XCTAssertEqual(ready.note, "remember")
+        XCTAssertEqual(ready.window?.startS, 125)
+        XCTAssertEqual(ready.file, SnipDetail.File(durationS: 600, offsetS: 200))
+        let audio = await again.audio(for: ready)
+        XCTAssertNotNil(audio)
+        rows = await again.summaries(query: " EMPTY ")
+        XCTAssertEqual(rows.map(\.id), ["a"])
+        XCTAssertEqual(rows[0].file?.trackStartS, 0)
         let book = await again.summaries(itemID: "li_2").map(\.id)
         XCTAssertEqual(book, ["b"])
-        let kept = await again.detail(id: "a")
-        XCTAssertEqual(kept, detail("a"))
-        let audio = await again.audio(for: detail("a"))
-        XCTAssertNotNil(audio)
+        let left = await again.unfinished.map(\.id)
+        XCTAssertEqual(left, ["b"])
 
-        // Another client changed "a": its transcript must be fetched again.
-        let fresh = await again.needsDetail(row("a"))
-        XCTAssertFalse(fresh)
-        let stale = await again.needsDetail(row("a", updated: "t2"))
-        XCTAssertTrue(stale)
-        let missing = await again.needsDetail(row("b"))
-        XCTAssertTrue(missing)
+        // Review: trim to the last sentence, correct it, approve.
+        let trimmed = try await again.update(id: "a", SnipUpdate(startS: 194.8, endS: 197.25))
+        XCTAssertEqual(trimmed.text, "The road was empty.")
+        let approved = try await again.update(id: "a", SnipUpdate(text: "The road was quite empty.", reviewed: true))
+        XCTAssertEqual(approved.textEdited, true)
+        let saved = await again.summaries(reviewed: true)
+        XCTAssertEqual(saved.map(\.text), ["The road was quite empty."])
+        let open = await again.summaries(reviewed: false).map(\.id)
+        XCTAssertEqual(open, ["b"])
+        do {
+            try await again.update(id: "a", SnipUpdate(startS: 196, endS: 196.1))
+            XCTFail("a snip that short must be refused")
+        } catch let error as SnipStore.Failure {
+            XCTAssertTrue(error.message.contains("half a second"))
+        }
 
-        // A snip deleted elsewhere takes its files with it; another server starts clean.
-        await again.replaceList([row("b")])
+        // Transcribing more replaces the window and its audio, and keeps the edges.
+        let wider = try SnipCut.widen(try XCTUnwrap(approved.window), before: 60, after: 0, duration: 600)
+        XCTAssertEqual(wider.startS, 65)
+        XCTAssertEqual(wider.endS, 215)
+        let widened = SnipCut.widened(approved, startS: wider.startS, endS: wider.endS, heard: [TranscriptWord(w: "Fresh.", s: 130.5, e: 131)])
+        await again.save(widened)
+        await again.keepAudio(at: audioFile([9]), for: widened)
+        let nowFound = await again.detail(id: "a")
+        let now = try XCTUnwrap(nowFound)
+        XCTAssertEqual(now.text, "Fresh.")
+        XCTAssertNil(now.textEdited)
+        XCTAssertEqual(now.startS, 194.8)
+        let stale = await again.audio(for: approved)
+        XCTAssertNil(stale, "audio of the old window is gone")
+        let fresh = await again.audio(for: now)
+        XCTAssertEqual(try Data(contentsOf: try XCTUnwrap(fresh)), Data([9]))
+        XCTAssertThrowsError(try SnipCut.widen(try XCTUnwrap(now.window), before: 0, after: 60, duration: 215.2))
+        XCTAssertThrowsError(try SnipCut.widen(SnipDetail.Window(startS: 0, endS: 1190, words: []), before: 0, after: 60, duration: 0))
+
+        // A failure is kept with its reason; discarding takes the files along.
+        await again.setStatus("failed", error: "no speech model", id: "b")
+        let failed = await again.detail(id: "b")
+        XCTAssertEqual(failed?.error, "no speech model")
+        XCTAssertEqual(failed?.isFailed, true)
+        await again.forget(id: "a")
         let gone = await again.detail(id: "a")
         XCTAssertNil(gone)
-        await again.use(server: "http://two")
-        let empty = await again.summaries().isEmpty
-        XCTAssertTrue(empty)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: try XCTUnwrap(fresh).path))
+        // A snip discarded while it was being transcribed stays discarded.
+        let late = await again.save(made)
+        XCTAssertFalse(late)
+        let refused = await again.keepAudio(at: audioFile(), for: made)
+        XCTAssertNil(refused)
     }
 
-    func testOfflineEditsShowAtOnceAndReplayInOrder() async {
+    func testCutPadsTheQuoteAndFallsBackWithoutSpeech() {
+        let cut = SnipCut.edges(words: sample, press: 14.0, capture: 3.5, duration: 16.2)
+        XCTAssertEqual(cut.startS, 9.8)
+        XCTAssertEqual(cut.endS, 14.95)
+        XCTAssertEqual(cut.text, "The quote starts here. It keeps going until now.")
+        XCTAssertEqual(SnipCut.edges(words: sample, press: 14.0, capture: 3.5, duration: 14.7).endS, 14.7, "never past the end of the audio")
+        XCTAssertEqual(SnipCut.edges(words: [], press: 100, capture: 45, duration: 0), Transcript.Quote(startS: 55, endS: 100, text: ""))
+        XCTAssertEqual(SnipCut.edges(words: [], press: 10, capture: 45, duration: 600).startS, 0)
+
+        let stutter = [("next", 51.96, 52.08), ("address.", 52.08, 52.42), ("address.", 52.42, 52.52), ("No.", 53.0, 53.4), ("No.", 53.5, 53.9)]
+            .map { TranscriptWord(w: $0.0, s: $0.1, e: $0.2) }
+        XCTAssertEqual(SnipCut.dropStutters(stutter).map(\.w), ["next", "address.", "No.", "No."])
+
+        var snip = detail("a")
+        let range = SnipCut.clipRange(snip)
+        XCTAssertEqual(range?.start, 10)
+        XCTAssertEqual(range?.end ?? 0, 11.9, accuracy: 0.001)
+        snip.endS = 40
+        XCTAssertEqual(SnipCut.clipRange(snip)?.end, 20, "clamped to the audio that was kept")
+        snip.window = nil
+        XCTAssertNil(SnipCut.clipRange(snip))
+    }
+
+    func testDataFromAnOlderBuildIsCarriedOver() async throws {
         let dir = tempDir()
-        let store = SnipStore(directory: dir)
-        await store.use(server: "http://one")
-        await store.replaceList([row("a"), row("b"), row("c")])
-        await store.save(detail("a"))
-
-        await store.enqueue(SnipEdit(snipID: "a", update: SnipUpdate(text: "The best quote starts here.")))
-        await store.enqueue(SnipEdit(snipID: "a", update: SnipUpdate(reviewed: true, note: "keep")))
-        await store.enqueue(SnipEdit(snipID: "b", update: SnipUpdate(note: "never mind")))
-        await store.enqueue(SnipEdit(snipID: "b", update: nil))
-        await store.enqueue(SnipEdit(snipID: "c", update: SnipUpdate(reviewed: true)))
-
-        // The phone's view: "a" approved with its new text, "b" gone, "c" approved without a transcript.
-        let saved = await store.summaries(reviewed: true)
-        XCTAssertEqual(saved.map(\.id), ["a", "c"])
-        XCTAssertEqual(saved[0].text, "The best quote starts here.")
-        XCTAssertEqual(saved[0].note, "keep")
-        let open = await store.summaries(reviewed: false)
-        XCTAssertTrue(open.isEmpty)
-        let hidden = await store.detail(id: "b")
-        XCTAssertNil(hidden)
-
-        // Still offline after a restart: nothing is lost.
-        let reopened = SnipStore(directory: dir)
-        let offline = await reopened.flush(
-            update: { _, _ in throw APIError.transport("offline") }, delete: { _ in throw APIError.transport("offline") })
-        XCTAssertEqual(offline, SnipSyncResult())
-        let waiting = await reopened.pendingEdits
-        XCTAssertEqual(waiting.count, 4, "the discard replaced the edit before it")
-        XCTAssertEqual(waiting[0].lastError, "Could not reach the server: offline")
-        XCTAssertEqual(waiting[0].attempts, 0, "being offline is not held against an edit")
-
-        // Back online. "c" was deleted from another client meanwhile.
-        let sent = Recorder()
-        let answer = detail("a", updated: "t9")
-        let result = await reopened.flush(
-            update: { id, change in
-                if id == "c" { throw APIError.http(status: 404, message: "") }
-                await sent.add(change.text == nil ? 2 : 1)
-                return answer
-            },
-            delete: { _ in await sent.add(3) })
-        let order = await sent.values
-        XCTAssertEqual(order, [1, 2, 3])
-        XCTAssertEqual(result.delivered, 3)
-        XCTAssertEqual(result.rejected.count, 1)
-        let left = await reopened.unsynced
-        XCTAssertTrue(left.isEmpty)
-        let rows = await reopened.summaries().map(\.id)
-        XCTAssertEqual(rows, ["a"])
-        let server = await reopened.detail(id: "a")
-        XCTAssertEqual(server, answer, "the server's answer replaces the phone's guess")
-    }
-
-    func testRefusedAndFailingEditsDoNotBlockTheRest() async {
-        let store = SnipStore(directory: tempDir())
-        await store.replaceList([row("a"), row("b")])
-        await store.enqueue(SnipEdit(snipID: "a", update: SnipUpdate(startS: 5, endS: 5.1)))
-        await store.enqueue(SnipEdit(snipID: "b", update: SnipUpdate(note: "x")))
-        await store.enqueue(SnipEdit(snipID: "a", update: SnipUpdate(note: "y")))
-        let answer = detail("b")
-        var result = await store.flush(
-            update: { id, change in
-                if change.startS != nil { throw APIError.http(status: 400, message: "too short") }
-                if id == "a" { throw APIError.http(status: 500, message: "ffmpeg") }
-                return answer
-            }, delete: { _ in })
-        XCTAssertEqual(result.delivered, 1)
-        XCTAssertEqual(result.rejected, ["HTTP 400: too short"])
-        var left = await store.pendingEdits
-        XCTAssertEqual(left.map(\.snipID), ["a"])
-
-        // A bad token keeps everything; a server that keeps failing is given up on in the end.
-        result = await store.flush(update: { _, _ in throw APIError.http(status: 401, message: "") }, delete: { _ in })
-        XCTAssertEqual(result, SnipSyncResult())
-        var givenUp: [String] = []
-        for _ in 0..<SnipStore.maxAttempts {
-            givenUp += await store.flush(update: { _, _ in throw APIError.http(status: 500, message: "ffmpeg") }, delete: { _ in }).rejected
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        func put(_ object: Any, _ name: String) throws {
+            try JSONSerialization.data(withJSONObject: object).write(to: dir.appendingPathComponent(name))
         }
-        left = await store.pendingEdits
-        XCTAssertTrue(left.isEmpty)
-        XCTAssertEqual(givenUp, ["HTTP 500: ffmpeg"])
+        func json(_ value: some Encodable) throws -> Any { try JSONSerialization.jsonObject(with: JSONEncoder().encode(value)) }
+        // The copy an older build kept of its server's snips, with edits it had not sent yet.
+        try put(["server": "http://one", "savedAt": 0, "snips": [try json(row("a")), try json(row("b")), try json(row("c"))]], "list.json")
+        try put(try json(detail("a")), "detail-a.json")
+        try put(
+            [
+                ["id": "1", "snipID": "a", "update": ["text": "The best quote starts here."], "madeAt": "2026-12-01T10:00:00Z", "attempts": 0],
+                ["id": "2", "snipID": "a", "update": ["reviewed": true, "note": "keep"], "madeAt": "2026-12-01T10:05:00Z", "attempts": 0],
+                ["id": "3", "snipID": "b", "madeAt": "2026-12-01T10:06:00Z", "attempts": 0],
+                ["id": "4", "snipID": "c", "update": ["reviewed": true], "madeAt": "2026-12-01T10:07:00Z", "attempts": 0],
+            ], "edits.json")
+        // A press that build was still waiting to upload.
+        let queue = dir.appendingPathComponent("snip-queue.json")
+        var request = SnipRequest(itemID: "li_9", episodeID: "ep_1", position: 42, capture: 30, note: "spoken")
+        request.id = "q"
+        try JSONSerialization.data(withJSONObject: [["request": try json(request), "title": "An Episode", "attempts": 3, "awaitingNote": false]])
+            .write(to: queue)
+
+        let store = SnipStore(directory: dir, legacyQueue: queue)
+        let rows = await store.summaries()
+        XCTAssertEqual(rows.map(\.id), ["q", "a", "c"], "the discarded snip is gone, the waiting press is in")
+        let aFound = await store.detail(id: "a")
+        let a = try XCTUnwrap(aFound)
+        XCTAssertEqual(a.text, "The best quote starts here.")
+        XCTAssertEqual(a.textEdited, true)
+        XCTAssertEqual(a.note, "keep")
+        XCTAssertEqual(a.reviewedAt, "2026-12-01T10:05:00Z")
+        XCTAssertNotNil(a.window)
+        let cFound = await store.detail(id: "c")
+        let c = try XCTUnwrap(cFound)
+        XCTAssertNotNil(c.reviewedAt)
+        XCTAssertNil(c.window, "its transcript was never copied to the phone")
+        let q = try XCTUnwrap(rows.first)
+        XCTAssertEqual(q.status, "pending")
+        XCTAssertEqual(q.source, SnipRequest.Source(absItemID: "li_9", absEpisodeID: "ep_1"))
+        XCTAssertEqual(q.captureS, 30)
+        XCTAssertEqual(q.note, "spoken")
+        XCTAssertEqual(q.media?.title, "An Episode")
+
+        // Carried over once: the old files are gone and a restart changes nothing.
+        XCTAssertFalse(FileManager.default.fileExists(atPath: queue.path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: dir.appendingPathComponent("edits.json").path))
+        let again = SnipStore(directory: dir, legacyQueue: queue)
+        let same = await again.summaries()
+        XCTAssertEqual(same, rows)
     }
 
     func testCachedModelsRoundTrip() throws {
@@ -1078,7 +1009,6 @@ final class PhoneTranscriptTests: XCTestCase {
         spec.map { TranscriptWord(w: $0.0, s: $0.1, e: $0.1 + 0.4) }
     }
 
-    /// The same sample the server's `snap` tests use.
     var sample: [TranscriptWord] {
         words([
             ("It", 0.0), ("was", 0.5), ("late.", 1.0),
@@ -1115,7 +1045,7 @@ final class PhoneTranscriptTests: XCTestCase {
         ABSTrack(index: index, startOffset: start, duration: duration, contentUrl: "/f/\(index)", mimeType: nil, ext: "mp3")
     }
 
-    func testWindowPlanFollowsTheServerDefaults() {
+    func testWindowPlanDefaults() {
         let tracks = [track(1, start: 0, duration: 600), track(2, start: 600, duration: 300)]
         let plan = SnipWindowPlan(position: 800, tracks: tracks, capture: nil)
         XCTAssertEqual(plan?.trackIndex, 1)
@@ -1142,15 +1072,7 @@ final class PhoneTranscriptTests: XCTestCase {
         XCTAssertEqual(window.endS, 215)
         XCTAssertEqual(window.words, [TranscriptWord(w: "Hello", s: 125.25, e: 125.75), TranscriptWord(w: "there.", s: 126, e: 126.5)])
 
-        var request = SnipRequest(itemID: "li_1", episodeID: nil, position: 200)
-        request.window = window
-        let json = try XCTUnwrap(try JSONSerialization.jsonObject(with: JSONEncoder().encode(request)) as? [String: Any])
-        let sent = try XCTUnwrap(json["window"] as? [String: Any])
-        XCTAssertEqual(sent["start_s"] as? Double, 125)
-        XCTAssertEqual(sent["end_s"] as? Double, 215)
-        XCTAssertEqual(sent["language"] as? String, "en")
-        XCTAssertEqual((sent["words"] as? [[String: Any]])?.count, 2)
-        XCTAssertEqual(try JSONDecoder().decode(SnipRequest.self, from: JSONEncoder().encode(request)), request)
+        XCTAssertEqual(window.language, "en")
     }
 
     func testAssemblerJoinsFragmentsAndSplitsPhrases() {
@@ -1228,43 +1150,20 @@ final class PhoneTranscriptTests: XCTestCase {
         XCTAssertEqual(String(data: body, encoding: .utf8), expected)
     }
 
-    func testTranscriptRidesOnAHeldSnipUntilReleased() async {
-        let file = FileManager.default.temporaryDirectory.appendingPathComponent("diple-queue-\(UUID().uuidString).json")
-        let q = SnipQueue(file: file)
-        let held = PendingSnip(request: SnipRequest(itemID: "li_1", episodeID: nil, position: 200), title: "Book", awaitingNote: true)
-        await q.add(held)
-        let window = SnipRequest.Window(startS: 125, endS: 215, language: "en", words: [TranscriptWord(w: "Hi.", s: 190, e: 190.4)])
-        await q.setTranscript(id: held.id, window: window, quote: "Hi.")
-
-        let none = await q.flush { _ in }
-        XCTAssertEqual(none, 0, "a transcript alone does not release the snip")
-        let waiting = await q.pending
-        XCTAssertEqual(waiting.first?.quote, "Hi.")
-
-        await q.setNote(id: held.id, note: nil)
-        let sent = WindowRecorder()
-        let delivered = await q.flush { req in await sent.add(req.window) }
-        XCTAssertEqual(delivered, 1)
-        let got = await sent.values
-        XCTAssertEqual(got, [window])
-    }
-
     func testTranscriptionSettingDefaultsAndSurvivesOldSettings() throws {
-        XCTAssertEqual(AppSettings().transcription, .server)
+        XCTAssertEqual(AppSettings().transcription, .localHigh)
         let old = try JSONDecoder().decode(AppSettings.self, from: Data(#"{"absAddress":"a"}"#.utf8))
-        XCTAssertEqual(old.transcription, .server)
+        XCTAssertEqual(old.transcription, .localHigh)
         XCTAssertEqual(old.openAIModel, "whisper-1")
+        // A build that could leave transcription to a Diple server saved that choice; it is gone.
+        let server = try JSONDecoder().decode(AppSettings.self, from: Data(#"{"transcription":"server","dipleAddress":"10.0.0.5:8787"}"#.utf8))
+        XCTAssertEqual(server.transcription, .localHigh)
         var s = AppSettings()
         s.transcription = .openAI
         s.openAIAddress = "10.0.0.5:8000"
         XCTAssertEqual(try JSONDecoder().decode(AppSettings.self, from: JSONEncoder().encode(s)), s)
         XCTAssertEqual(SnipTranscription.allCases.map(\.label), [
-            "Local (high quality)", "Local (low quality)", "Remote (Diple server)", "Remote (OpenAI server)",
+            "On this iPhone (high quality)", "On this iPhone (low quality)", "OpenAI-compatible server",
         ])
     }
-}
-
-actor WindowRecorder {
-    private(set) var values: [SnipRequest.Window?] = []
-    func add(_ v: SnipRequest.Window?) { values.append(v) }
 }

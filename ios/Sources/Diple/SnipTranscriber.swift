@@ -2,8 +2,8 @@ import AVFoundation
 import DipleCore
 import Speech
 
-/// Turns the audio around a press into timed words from the phone, for the transcription choices
-/// that do not leave it to the Diple server. Works on downloaded files only.
+/// Cuts the audio around a press out of a book, and turns it into timed words with the phone's
+/// own recognizers.
 enum SnipTranscriber {
     struct Failure: Error {
         let message: String
@@ -38,6 +38,14 @@ enum SnipTranscriber {
         return out
     }
 
+    /// True when Apple's long-form model can run on this phone at all.
+    static var canUseHigh: Bool {
+        if #available(iOS 26.0, *) {
+            return SpeechTranscriber.isAvailable
+        }
+        return false
+    }
+
     static var isAuthorized: Bool {
         SFSpeechRecognizer.authorizationStatus() == .authorized
     }
@@ -63,20 +71,23 @@ enum SnipTranscriber {
         }
     }
 
-    /// The language code sent along with words made on this phone.
-    static var language: String? {
-        Locale.current.language.languageCode?.identifier
-    }
-
     // MARK: Audio
 
-    /// Cut `[start, end]` out of an audio file into a small AAC file. The caller deletes it.
-    static func exportWindow(from file: URL, start: Double, end: Double) async throws -> URL {
-        let asset = AVURLAsset(url: file, options: [AVURLAssetPreferPreciseDurationAndTimingKey: true])
+    /// Cut `[start, end]` out of an audio file into a small AAC file: a downloaded file, or the
+    /// original on Audiobookshelf read over the network with `headers`. Without `to` the result
+    /// lands in the temporary folder and the caller moves or deletes it.
+    @discardableResult
+    static func exportWindow(from file: URL, headers: [String: String], start: Double, end: Double, to target: URL? = nil) async throws -> URL {
+        var options: [String: Any] = [AVURLAssetPreferPreciseDurationAndTimingKey: true]
+        if !headers.isEmpty {
+            options["AVURLAssetHTTPHeaderFieldsKey"] = headers
+        }
+        let asset = AVURLAsset(url: file, options: options)
         guard let export = AVAssetExportSession(asset: asset, presetName: AVAssetExportPresetAppleM4A) else {
             throw Failure(message: "the audio file can't be read.")
         }
-        let out = FileManager.default.temporaryDirectory.appendingPathComponent("snip-window-\(UUID().uuidString).m4a")
+        let out = target ?? FileManager.default.temporaryDirectory.appendingPathComponent("snip-window-\(UUID().uuidString).m4a")
+        try? FileManager.default.removeItem(at: out)
         export.outputURL = out
         export.outputFileType = .m4a
         export.timeRange = CMTimeRange(

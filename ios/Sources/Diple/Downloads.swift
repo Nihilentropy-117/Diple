@@ -55,8 +55,8 @@ struct DownloadManifest: Codable, Identifiable, Equatable {
     }
 }
 
-/// Keeps byte-identical copies of the server's audio files on the phone. Because they are the same
-/// files the server holds, a position in a downloaded copy means the same thing to the snip service.
+/// Keeps byte-identical copies of Audiobookshelf's audio files on the phone. Because they are the
+/// same files, a position means the same thing in a downloaded copy as in a streamed one.
 @MainActor
 final class Downloads: ObservableObject {
     @Published private(set) var manifests: [String: DownloadManifest] = [:]

@@ -1,45 +1,37 @@
 import Foundation
 
-/// A change to a snip made while the server was out of reach, kept until it can be sent.
-public struct SnipEdit: Codable, Equatable, Identifiable, Sendable {
-    public var id: String
-    public var snipID: String
-    /// nil means the snip was discarded.
-    public var update: SnipUpdate?
-    /// When the change was made. Stands in for the server's review time until the change has synced.
-    public var madeAt: String
-    public var attempts: Int
-    public var lastError: String?
-
-    public init(snipID: String, update: SnipUpdate?, madeAt: Date = Date()) {
-        self.id = UUID().uuidString.lowercased()
-        self.snipID = snipID
-        self.update = update
-        self.madeAt = SnipRequest.timestamp(madeAt)
-        self.attempts = 0
-        self.lastError = nil
+extension SnipUpdate {
+    /// Why this change cannot be made to `snip`, or nil when it can.
+    public func problem(for snip: SnipDetail) -> String? {
+        guard startS != nil || endS != nil else { return nil }
+        guard snip.isReady else { return "A snip's edges can be moved once it has been transcribed." }
+        let start = startS ?? snip.startS ?? 0
+        let end = endS ?? snip.endS ?? 0
+        let duration = (snip.file?.durationS).flatMap { $0 > 0 ? $0 : nil } ?? Double.greatestFiniteMagnitude
+        guard start.isFinite, end.isFinite, start >= 0, end <= duration + 0.5, end - start >= 0.5 else {
+            return "A snip needs its start before its end, at least half a second apart, inside the audio."
+        }
+        guard end - start <= 900 else { return "A snip may be at most 15 minutes long." }
+        return nil
     }
 
-    public var isDelete: Bool { update == nil }
-
-    /// What the snip will look like once the server has applied this change. Follows the server's
-    /// `PATCH /v1/snips/{id}` step for step; the server's answer replaces this guess after syncing.
-    public func applied(to snip: SnipDetail) -> SnipDetail {
-        guard let update else { return snip }
+    /// The snip with this change made. Moved edges take their text from the transcript; typed
+    /// text corrects the transcript words inside the snip, so later moves pick the corrections up.
+    public func applied(to snip: SnipDetail, at date: Date = Date()) -> SnipDetail {
         var out = snip
-        if let note = update.note {
+        if let note {
             out.note = note.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : note
         }
-        if update.startS != nil || update.endS != nil {
-            let start = update.startS ?? out.startS ?? 0
-            let end = update.endS ?? out.endS ?? 0
+        if startS != nil || endS != nil {
+            let start = startS ?? out.startS ?? 0
+            let end = endS ?? out.endS ?? 0
             out.startS = start
             out.endS = end
             if let window = out.window {
                 out.text = Transcript.text(window.words, from: start, to: end)
             }
         }
-        if let typed = update.text {
+        if let typed = text {
             let text = typed.split(whereSeparator: \.isWhitespace).joined(separator: " ")
             if var window = out.window, let start = out.startS, let end = out.endS {
                 if Transcript.text(window.words, from: start, to: end) != text {
@@ -52,73 +44,43 @@ public struct SnipEdit: Codable, Equatable, Identifiable, Sendable {
             }
             out.text = text
         }
-        switch update.reviewed {
-        case .some(true): if out.reviewedAt == nil { out.reviewedAt = madeAt }
+        switch reviewed {
+        case .some(true): if out.reviewedAt == nil { out.reviewedAt = SnipRequest.timestamp(date) }
         case .some(false): out.reviewedAt = nil
         case .none: break
         }
-        return out
-    }
-
-    /// The same for a list row whose transcript is not on the phone: only what needs no transcript.
-    func applied(to snip: SnipSummary) -> SnipSummary {
-        guard let update else { return snip }
-        var out = snip
-        if let note = update.note {
-            out.note = note.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : note
-        }
-        if let start = update.startS { out.startS = start }
-        if let end = update.endS { out.endS = end }
-        if let typed = update.text {
-            let text = typed.split(whereSeparator: \.isWhitespace).joined(separator: " ")
-            if out.text != text { out.textEdited = true }
-            out.text = text
-        }
-        switch update.reviewed {
-        case .some(true): if out.reviewedAt == nil { out.reviewedAt = madeAt }
-        case .some(false): out.reviewedAt = nil
-        case .none: break
-        }
+        out.updatedAt = SnipRequest.timestamp(date)
         return out
     }
 }
 
-/// What one attempt to send queued edits did.
-public struct SnipSyncResult: Equatable, Sendable {
-    public var delivered = 0
-    /// Reasons the server gave for edits it refused. Those edits are dropped: retrying cannot fix them.
-    public var rejected: [String] = []
-}
-
-/// The server's snips as last seen, kept on the phone so they can be read and reviewed with no
-/// server: the list, each snip's transcript window, the audio of that window, and the edits made
-/// since. Reads return the server's copy with the waiting edits applied on top.
+/// Every snip, kept on the phone: the list, each snip's transcript window, and the audio of that
+/// window. This is the only copy; nothing else holds the snips.
 public actor SnipStore {
-    /// An edit the server keeps failing on is given up after this many tries, so it cannot block the rest.
-    static let maxAttempts = 5
+    public struct Failure: Error, LocalizedError, Equatable {
+        public let message: String
+        public var errorDescription: String? { message }
+    }
 
     private struct Saved: Codable {
-        var server: String?
-        var savedAt: Date?
         var snips: [SnipSummary]
     }
 
     private let dir: URL
     private var saved: Saved
-    private var edits: [SnipEdit]
-    private var flushing = false
 
-    public init(directory: URL) {
+    /// `legacyQueue` is the file an older build kept presses in while they waited to upload.
+    /// Those presses, and edits that build had not sent yet, are folded into the store once.
+    public init(directory: URL, legacyQueue: URL? = nil) {
         dir = directory
-        let files = FileManager.default
-        try? files.createDirectory(at: directory, withIntermediateDirectories: true)
-        let decoder = JSONDecoder()
-        saved =
+        try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        var list =
             (try? Data(contentsOf: directory.appendingPathComponent("list.json")))
-            .flatMap { try? decoder.decode(Saved.self, from: $0) } ?? Saved(server: nil, savedAt: nil, snips: [])
-        edits =
-            (try? Data(contentsOf: directory.appendingPathComponent("edits.json")))
-            .flatMap { try? decoder.decode([SnipEdit].self, from: $0) } ?? []
+            .flatMap { try? JSONDecoder().decode(Saved.self, from: $0) } ?? Saved(snips: [])
+        var changed = Self.adoptEdits(in: directory, into: &list)
+        if let legacyQueue, Self.adoptQueue(legacyQueue, into: &list) { changed = true }
+        saved = list
+        if changed { Self.write(list, to: directory.appendingPathComponent("list.json")) }
     }
 
     // MARK: Files
@@ -127,9 +89,11 @@ public actor SnipStore {
         String(id.map { $0.isLetter || $0.isNumber || $0 == "-" || $0 == "_" ? $0 : "_" })
     }
 
-    private func detailFile(_ id: String) -> URL {
-        dir.appendingPathComponent("detail-\(Self.safe(id)).json")
+    private static func detailFile(_ id: String, in dir: URL) -> URL {
+        dir.appendingPathComponent("detail-\(safe(id)).json")
     }
+
+    private func detailFile(_ id: String) -> URL { Self.detailFile(id, in: dir) }
 
     /// Named for the window it covers, so audio from before the window was widened is never played.
     private func audioFile(_ snip: SnipDetail) -> URL? {
@@ -138,77 +102,26 @@ public actor SnipStore {
         return dir.appendingPathComponent(name)
     }
 
-    private func removeAudio(id: String, except keep: URL? = nil) {
-        let prefix = "window-\(Self.safe(id))-"
+    private static func removeAudio(id: String, in dir: URL, except keep: URL? = nil) {
+        let prefix = "window-\(safe(id))-"
         let names = (try? FileManager.default.contentsOfDirectory(atPath: dir.path)) ?? []
         for name in names where name.hasPrefix(prefix) && name != keep?.lastPathComponent {
             try? FileManager.default.removeItem(at: dir.appendingPathComponent(name))
         }
     }
 
-    private func write<T: Encodable>(_ value: T, to file: URL) {
+    private static func write<T: Encodable>(_ value: T, to file: URL) {
         guard let data = try? JSONEncoder().encode(value) else { return }
         try? data.write(to: file, options: .atomic)
     }
 
-    private func saveList() { write(saved, to: dir.appendingPathComponent("list.json")) }
-    private func saveEdits() { write(edits, to: dir.appendingPathComponent("edits.json")) }
+    private func saveList() { Self.write(saved, to: dir.appendingPathComponent("list.json")) }
 
-    private func rawDetail(_ id: String) -> SnipDetail? {
-        (try? Data(contentsOf: detailFile(id))).flatMap { try? JSONDecoder().decode(SnipDetail.self, from: $0) }
+    private static func rawDetail(_ id: String, in dir: URL) -> SnipDetail? {
+        (try? Data(contentsOf: detailFile(id, in: dir))).flatMap { try? JSONDecoder().decode(SnipDetail.self, from: $0) }
     }
 
-    // MARK: The server's copy
-
-    /// The copy belongs to one server. Pointing the app at another throws the old copy away,
-    /// along with any edits still waiting for the old server.
-    public func use(server: String) {
-        guard saved.server != server else { return }
-        if saved.server != nil {
-            let names = (try? FileManager.default.contentsOfDirectory(atPath: dir.path)) ?? []
-            for name in names { try? FileManager.default.removeItem(at: dir.appendingPathComponent(name)) }
-            edits = []
-        }
-        saved = Saved(server: server, savedAt: nil, snips: [])
-        saveList()
-    }
-
-    /// When the list was last fetched in full. nil until that has happened once.
-    public var savedAt: Date? { saved.savedAt }
-
-    /// Replace the list with every snip the server has, and drop what was kept for snips now gone.
-    public func replaceList(_ snips: [SnipSummary], at date: Date = Date()) {
-        let gone = Set(saved.snips.map(\.id)).subtracting(snips.map(\.id))
-        for id in gone {
-            try? FileManager.default.removeItem(at: detailFile(id))
-            removeAudio(id: id)
-        }
-        saved.snips = snips
-        saved.savedAt = date
-        saveList()
-    }
-
-    /// Keep a snip as the server just sent it, and bring its list row up to date.
-    public func save(_ snip: SnipDetail) {
-        write(snip, to: detailFile(snip.id))
-        removeAudio(id: snip.id, except: audioFile(snip))
-        if let i = saved.snips.firstIndex(where: { $0.id == snip.id }) {
-            saved.snips[i] = Self.row(saved.snips[i], from: snip)
-            saveList()
-        }
-    }
-
-    /// The snip no longer exists on the server.
-    public func forget(id: String) {
-        saved.snips.removeAll { $0.id == id }
-        saveList()
-        try? FileManager.default.removeItem(at: detailFile(id))
-        removeAudio(id: id)
-        if edits.contains(where: { $0.snipID == id }) {
-            edits.removeAll { $0.snipID == id }
-            saveEdits()
-        }
-    }
+    private func rawDetail(_ id: String) -> SnipDetail? { Self.rawDetail(id, in: dir) }
 
     private static func row(_ row: SnipSummary, from snip: SnipDetail) -> SnipSummary {
         var out = row
@@ -224,141 +137,169 @@ public actor SnipStore {
         return out
     }
 
-    /// True when the transcript kept for this snip is missing, or the server has saved the snip
-    /// since: this phone or any other client may have changed it.
-    public func needsDetail(_ row: SnipSummary) -> Bool {
-        guard let kept = rawDetail(row.id) else { return true }
-        return Self.row(row, from: kept) != row
+    // MARK: Carrying over an older build's data
+
+    private struct LegacyEdit: Decodable {
+        let snipID: String
+        let update: SnipUpdate?
+        let madeAt: String?
+    }
+
+    /// Edits an older build made while its server was out of reach. They were only ever applied
+    /// on top of the kept copy when read; write them into it for good.
+    private static func adoptEdits(in dir: URL, into list: inout Saved) -> Bool {
+        let file = dir.appendingPathComponent("edits.json")
+        guard let data = try? Data(contentsOf: file) else { return false }
+        defer { try? FileManager.default.removeItem(at: file) }
+        guard let edits = try? JSONDecoder().decode([LegacyEdit].self, from: data), !edits.isEmpty else { return false }
+        for edit in edits {
+            guard let i = list.snips.firstIndex(where: { $0.id == edit.snipID }) else { continue }
+            guard let update = edit.update else {
+                list.snips.remove(at: i)
+                try? FileManager.default.removeItem(at: detailFile(edit.snipID, in: dir))
+                removeAudio(id: edit.snipID, in: dir)
+                continue
+            }
+            let date = edit.madeAt.flatMap { ISO8601DateFormatter().date(from: $0) } ?? Date()
+            let changed = update.applied(to: rawDetail(edit.snipID, in: dir) ?? SnipDetail(row: list.snips[i]), at: date)
+            if changed.window != nil { write(changed, to: detailFile(edit.snipID, in: dir)) }
+            list.snips[i] = row(list.snips[i], from: changed)
+        }
+        return true
+    }
+
+    private struct LegacyPending: Decodable {
+        let request: SnipRequest
+        let title: String?
+    }
+
+    /// Presses an older build was still waiting to upload. They become snips to process here.
+    private static func adoptQueue(_ file: URL, into list: inout Saved) -> Bool {
+        guard let data = try? Data(contentsOf: file) else { return false }
+        defer { try? FileManager.default.removeItem(at: file) }
+        guard let queued = try? JSONDecoder().decode([LegacyPending].self, from: data), !queued.isEmpty else { return false }
+        for item in queued where !list.snips.contains(where: { $0.id == item.request.id }) {
+            let media = item.title.map { SnipSummary.Media(title: $0, author: nil, episodeTitle: nil) }
+            list.snips.insert(SnipSummary(pressed: item.request, media: media), at: 0)
+        }
+        return true
+    }
+
+    // MARK: Writing
+
+    /// Keep a snip the moment the button is pressed. Newest first.
+    public func add(_ row: SnipSummary) {
+        guard !saved.snips.contains(where: { $0.id == row.id }) else { return }
+        saved.snips.insert(row, at: 0)
+        saveList()
+    }
+
+    /// Mark a snip as being worked on, or as failed with the reason.
+    public func setStatus(_ status: String, error: String? = nil, id: String, at date: Date = Date()) {
+        guard let i = saved.snips.firstIndex(where: { $0.id == id }) else { return }
+        saved.snips[i].status = status
+        saved.snips[i].error = error
+        saved.snips[i].updatedAt = SnipRequest.timestamp(date)
+        saveList()
+    }
+
+    /// Keep a snip with its transcript window, and bring its list row up to date. `trackStartS`
+    /// says where the snip's audio file starts in its item, when that has just been worked out.
+    /// A snip discarded in the meantime stays discarded.
+    @discardableResult
+    public func save(_ snip: SnipDetail, trackStartS: Double? = nil) -> Bool {
+        guard let i = saved.snips.firstIndex(where: { $0.id == snip.id }) else { return false }
+        var snip = snip
+        // A note spoken while the snip was being transcribed is already on the row.
+        if snip.note == nil { snip.note = saved.snips[i].note }
+        Self.write(snip, to: detailFile(snip.id))
+        Self.removeAudio(id: snip.id, in: dir, except: audioFile(snip))
+        saved.snips[i] = Self.row(saved.snips[i], from: snip)
+        if let trackStartS { saved.snips[i].file = SnipSummary.File(trackStartS: trackStartS) }
+        saveList()
+        return true
+    }
+
+    /// Change a snip: its edges, text, note, or whether it has been reviewed.
+    @discardableResult
+    public func update(id: String, _ change: SnipUpdate, at date: Date = Date()) throws -> SnipDetail {
+        guard let i = saved.snips.firstIndex(where: { $0.id == id }) else {
+            throw Failure(message: "This snip is no longer on the phone.")
+        }
+        let kept = rawDetail(id)
+        let before = kept ?? SnipDetail(row: saved.snips[i])
+        if let problem = change.problem(for: before) { throw Failure(message: problem) }
+        let after = change.applied(to: before, at: date)
+        if kept != nil { Self.write(after, to: detailFile(id)) }
+        saved.snips[i] = Self.row(saved.snips[i], from: after)
+        saveList()
+        return after
+    }
+
+    /// Discard a snip, its transcript and its audio.
+    public func forget(id: String) {
+        saved.snips.removeAll { $0.id == id }
+        saveList()
+        try? FileManager.default.removeItem(at: detailFile(id))
+        Self.removeAudio(id: id, in: dir)
     }
 
     // MARK: Reading
 
-    /// A snip with its transcript window, with waiting edits applied. nil when it was never kept
-    /// or is waiting to be discarded.
-    public func detail(id: String) -> SnipDetail? {
-        let mine = edits.filter { $0.snipID == id }
-        guard !mine.contains(where: \.isDelete), let kept = rawDetail(id) else { return nil }
-        return mine.reduce(kept) { $1.applied(to: $0) }
+    public func row(id: String) -> SnipSummary? {
+        saved.snips.first { $0.id == id }
     }
 
-    /// The kept list, newest first as the server sent it, with waiting edits applied.
-    /// `query` matches the way the server's search does: one phrase, anywhere in the quote, the
-    /// note, the title, the author or the episode title, ignoring case.
+    /// A snip with its transcript window. Before it has been transcribed, what its row holds.
+    public func detail(id: String) -> SnipDetail? {
+        guard let row = row(id: id) else { return nil }
+        return rawDetail(id) ?? SnipDetail(row: row)
+    }
+
+    /// Snips that have not been cut and transcribed yet, oldest first.
+    public var unfinished: [SnipSummary] {
+        saved.snips.filter { !$0.isReady }.reversed()
+    }
+
+    /// The list, newest first. `query` is one phrase, matched anywhere in the quote, the note,
+    /// the title, the author or the episode title, ignoring case.
     public func summaries(reviewed: Bool? = nil, query: String = "", itemID: String? = nil, episodeID: String? = nil) -> [SnipSummary] {
         let q = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        let edited = Dictionary(grouping: edits, by: \.snipID)
-        return saved.snips.compactMap { row -> SnipSummary? in
-            var row = row
-            if let mine = edited[row.id] {
-                if mine.contains(where: \.isDelete) { return nil }
-                if let kept = rawDetail(row.id) {
-                    row = Self.row(row, from: mine.reduce(kept) { $1.applied(to: $0) })
-                } else {
-                    row = mine.reduce(row) { $1.applied(to: $0) }
-                }
-            }
-            if let reviewed, row.isReviewed != reviewed { return nil }
-            if let itemID, row.source?.absItemID != itemID { return nil }
-            if let episodeID, row.source?.absEpisodeID != episodeID { return nil }
+        return saved.snips.filter { row in
+            if let reviewed, row.isReviewed != reviewed { return false }
+            if let itemID, row.source?.absItemID != itemID { return false }
+            if let episodeID, row.source?.absEpisodeID != episodeID { return false }
             if !q.isEmpty {
                 let fields = [row.text, row.note, row.media?.title, row.media?.author, row.media?.episodeTitle]
-                guard fields.contains(where: { $0?.lowercased().contains(q) == true }) else { return nil }
+                guard fields.contains(where: { $0?.lowercased().contains(q) == true }) else { return false }
             }
-            return row
+            return true
         }
     }
 
     // MARK: Audio
 
-    /// The kept audio for this snip's transcript window, if it is on the phone.
+    /// The audio of this snip's transcript window, if it is on the phone.
     public func audio(for snip: SnipDetail) -> URL? {
         guard let file = audioFile(snip), FileManager.default.fileExists(atPath: file.path) else { return nil }
         return file
     }
 
+    /// Take over an audio file that covers this snip's transcript window. The file is moved.
     @discardableResult
-    public func saveAudio(_ data: Data, for snip: SnipDetail) -> URL? {
-        guard let file = audioFile(snip), (try? data.write(to: file, options: .atomic)) != nil else { return nil }
-        removeAudio(id: snip.id, except: file)
+    public func keepAudio(at source: URL, for snip: SnipDetail) -> URL? {
+        guard let file = audioFile(snip), row(id: snip.id) != nil else {
+            try? FileManager.default.removeItem(at: source)
+            return nil
+        }
+        try? FileManager.default.removeItem(at: file)
+        do {
+            try FileManager.default.moveItem(at: source, to: file)
+        } catch {
+            try? FileManager.default.removeItem(at: source)
+            return nil
+        }
+        Self.removeAudio(id: snip.id, in: dir, except: file)
         return file
-    }
-
-    // MARK: Edits waiting for the server
-
-    public var pendingEdits: [SnipEdit] { edits }
-
-    /// Snips with changes the server has not seen yet.
-    public var unsynced: Set<String> { Set(edits.map(\.snipID)) }
-
-    public func enqueue(_ edit: SnipEdit) {
-        if edit.isDelete {
-            // Nothing done to a snip matters once it is discarded.
-            edits.removeAll { $0.snipID == edit.snipID }
-        }
-        edits.append(edit)
-        saveEdits()
-    }
-
-    /// Send the waiting edits, oldest first, so the server ends up where the phone did.
-    ///
-    /// An edit the server refuses is dropped and its reason reported. When the server cannot be
-    /// reached, or rejects the token, everything stays for next time. Any other server failure
-    /// holds back that snip's edits only, and is given up on after a few tries.
-    public func flush(
-        update: @Sendable (String, SnipUpdate) async throws -> SnipDetail,
-        delete: @Sendable (String) async throws -> Void
-    ) async -> SnipSyncResult {
-        var result = SnipSyncResult()
-        guard !flushing else { return result }
-        flushing = true
-        defer { flushing = false }
-
-        var held = Set<String>()
-        while let edit = edits.first(where: { !held.contains($0.snipID) }) {
-            do {
-                if let change = edit.update {
-                    let fresh = try await update(edit.snipID, change)
-                    edits.removeAll { $0.id == edit.id }
-                    save(fresh)
-                } else {
-                    try await delete(edit.snipID)
-                    forget(id: edit.snipID)
-                }
-                result.delivered += 1
-            } catch APIError.http(status: 404, message: _) {
-                // Already gone from the server: a discard got what it wanted, and nothing else can apply.
-                if !edit.isDelete { result.rejected.append("The snip is no longer on the server.") }
-                forget(id: edit.snipID)
-            } catch {
-                let api = error as? APIError
-                let reason = (error as? LocalizedError)?.errorDescription ?? String(describing: error)
-                let status: Int? = { if case .http(let s, _)? = api { return s } else { return nil } }()
-                if let api, !api.isRetryable {
-                    edits.removeAll { $0.id == edit.id }
-                    result.rejected.append(reason)
-                } else if api?.isUnreachable ?? true || status == 401 || status == 403 {
-                    record(reason, for: edit.id, countsAgainstIt: false)
-                    break
-                } else {
-                    record(reason, for: edit.id, countsAgainstIt: true)
-                    if (edits.first { $0.id == edit.id }?.attempts ?? 0) >= Self.maxAttempts {
-                        edits.removeAll { $0.id == edit.id }
-                        result.rejected.append(reason)
-                    } else {
-                        held.insert(edit.snipID)
-                    }
-                }
-            }
-            saveEdits()
-        }
-        saveEdits()
-        return result
-    }
-
-    /// Only failures of the edit itself count towards giving up; an unreachable server never does.
-    private func record(_ reason: String, for editID: String, countsAgainstIt: Bool) {
-        guard let i = edits.firstIndex(where: { $0.id == editID }) else { return }
-        if countsAgainstIt { edits[i].attempts += 1 }
-        edits[i].lastError = reason
     }
 }

@@ -24,7 +24,7 @@ struct NowPlaying: Equatable {
 }
 
 /// AVPlayer wrapper. Owns the audio session, the lock-screen controls and the hardware buttons,
-/// and reports positions on the item's timeline, which is what the servers understand.
+/// and reports positions on the item's timeline, which is what Audiobookshelf understands.
 @MainActor
 final class Player: ObservableObject {
     @Published private(set) var nowPlaying: NowPlaying?

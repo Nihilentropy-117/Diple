@@ -1,7 +1,6 @@
 import Foundation
 
-/// A run of words ending at punctuation or a long pause. Mirrors the server's sentence splitting
-/// closely enough for the review screen; the server stays the authority for the final cut.
+/// A run of words ending at punctuation or a long pause.
 public struct TranscriptSentence: Equatable, Identifiable, Sendable {
     public let index: Int
     public let start: Double
@@ -48,15 +47,20 @@ public enum Transcript {
     /// How far a boundary may move away from the raw target to reach a sentence edge.
     static let maxStretch = 20.0
 
-    /// Boundaries and text of a snip, before the server has cut it.
+    /// Boundaries and text of a snip.
     public struct Quote: Equatable, Sendable {
         public let startS: Double
         public let endS: Double
         public let text: String
+
+        public init(startS: Double, endS: Double, text: String) {
+            self.startS = startS
+            self.endS = endS
+            self.text = text
+        }
     }
 
-    /// Pick boundaries for a snip: a port of the server's `snap::select`, so the phone can show
-    /// the quote it transcribed before the server has seen it. The server stays the authority.
+    /// Pick boundaries for a snip.
     ///
     /// The start snaps back to the beginning of the sentence in progress at `press - capture`; the
     /// end runs forward to finish the sentence in progress at `press`.
@@ -111,7 +115,7 @@ public enum Transcript {
         return Quote(startS: start, endS: end, text: quote)
     }
 
-    /// Text of the words whose midpoint lies inside the range: the same rule the server applies.
+    /// Text of the words whose midpoint lies inside the range.
     public static func text(_ words: [TranscriptWord], from start: Double, to end: Double) -> String {
         words.filter {
             let mid = ($0.s + $0.e) / 2
@@ -150,8 +154,7 @@ public enum Transcript {
         String(token.unicodeScalars.filter { CharacterSet.alphanumerics.contains($0) }).lowercased()
     }
 
-    /// Replace the words inside `[start, end]` with the words of `text`. A port of the server's
-    /// `snap::rewrite`, so a correction typed with no server reads the same once it has synced.
+    /// Replace the words inside `[start, end]` with the words of `text`.
     ///
     /// Words the edit kept hold on to their times. New or changed words are spread evenly across
     /// the gap between their unchanged neighbours.

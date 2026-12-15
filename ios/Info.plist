@@ -16,11 +16,11 @@
         <true/>
     </dict>
     <key>NSLocalNetworkUsageDescription</key>
-    <string>Diple connects to your Audiobookshelf and Diple servers on your network.</string>
+    <string>Diple connects to your Audiobookshelf server on your network.</string>
     <key>NSMicrophoneUsageDescription</key>
     <string>Diple records a short spoken note after you snip.</string>
     <key>NSSpeechRecognitionUsageDescription</key>
-    <string>Diple turns your spoken notes, and the audio you snip, into text on this phone.</string>
+    <string>Diple turns your spoken notes, and the audio you snip, into text.</string>
     <!-- Only standard HTTPS/TLS is used, so no export-compliance paperwork. -->
     <key>ITSAppUsesNonExemptEncryption</key>
     <false/>

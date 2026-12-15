@@ -55,7 +55,7 @@ public struct ABSClient: Sendable {
         try await http.send(try http.request("PATCH", Self.progressPath(itemID, episodeID), body: body))
     }
 
-    /// The original file, byte for byte. Never a transcode: snip timestamps must match the server's copy.
+    /// The original file, byte for byte. Never a transcode: a position must mean the same thing streamed or downloaded.
     public func trackURL(_ track: ABSTrack) throws -> URL {
         try http.url(track.contentUrl)
     }

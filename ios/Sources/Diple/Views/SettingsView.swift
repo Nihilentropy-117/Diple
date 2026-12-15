@@ -5,7 +5,6 @@ struct SettingsView: View {
     @EnvironmentObject private var model: AppModel
 
     @State private var absStatus: String?
-    @State private var dipleStatus: String?
     @State private var testing = false
     @State private var dictationStatus: String?
     /// Why each on-phone recognizer can't be used here; nil entries can. nil until checked.
@@ -54,26 +53,13 @@ struct SettingsView: View {
         }
 
         Section {
-            TextField("Address, e.g. 10.0.0.5:8787", text: $model.settings.dipleAddress)
-                .serverField()
-            SecureField("Token", text: $model.dipleToken)
-            if let dipleStatus {
-                Text(dipleStatus).font(.footnote).foregroundStyle(.secondary)
-            }
-        } header: {
-            Text("Diple server")
-        } footer: {
-            Text("The DIPLE_TOKEN value from the server's .env file.")
-        }
-
-        Section {
             Button {
                 Task { await test() }
             } label: {
                 if testing {
                     ProgressView()
                 } else {
-                    Text("Test connections")
+                    Text("Test connection")
                 }
             }
             .disabled(testing)
@@ -89,7 +75,7 @@ struct SettingsView: View {
                 }
             }
             Picker("Reach back", selection: $model.settings.captureSeconds) {
-                Text("Server default").tag(Double?.none)
+                Text("Default (45 seconds)").tag(Double?.none)
                 ForEach(captures, id: \.self) { Text("\(Int($0)) seconds").tag(Double?.some($0)) }
             }
             Toggle("Confirmation chime", isOn: $model.settings.chime)
@@ -150,7 +136,7 @@ struct SettingsView: View {
             Text("Transcription")
         } footer: {
             Text(
-                "Every choice but the Diple server makes the words from this phone, for downloaded books and episodes only, and the Diple server then cuts the clip without transcribing. Anything streamed, and anything the phone fails on, is transcribed by the Diple server. The OpenAI choice sends the audio around each snip to any OpenAI-compatible speech-to-text server; a bare address gets /v1/audio/transcriptions added."
+                "Snips are made on this phone: it cuts the audio around each press out of the book and turns it into words. The first two choices do that without the audio leaving the phone. The third sends that audio to any OpenAI-compatible speech-to-text server, your own or a hosted one; a bare address gets /v1/audio/transcriptions added. A snip that can't be transcribed is kept and tried again."
             )
         }
         .task { speech = await SnipTranscriber.availability() }
@@ -180,7 +166,7 @@ struct SettingsView: View {
         } header: {
             Text("Downloads")
         } footer: {
-            Text("Over the limit, finished items are removed first, then the least recently played. Pinned items, whatever is playing, and anything with a snip waiting to upload are never removed.")
+            Text("Over the limit, finished items are removed first, then the least recently played. Pinned items, whatever is playing, and anything with a snip still waiting to be transcribed are never removed.")
         }
 
         Section {
@@ -229,7 +215,6 @@ struct SettingsView: View {
         switch option {
         case .localHigh: return speech.map(\.high) ?? "checking…"
         case .localLow: return speech.map(\.low) ?? "checking…"
-        case .server: return model.settings.dipleURL == nil ? "enter a Diple server address above." : nil
         case .openAI: return nil
         }
     }
@@ -259,6 +244,8 @@ struct SettingsView: View {
                 }
             }
             model.settings.transcription = option
+            // Snips that failed for want of a working choice can go through now.
+            await model.retryUnfinishedSnips()
         }
     }
 
@@ -275,18 +262,6 @@ struct SettingsView: View {
             }
         } else {
             absStatus = "Enter an address and an API key."
-        }
-
-        if let diple = model.diple {
-            do {
-                try await diple.verify()
-                dipleStatus = "Connected."
-                await model.flush()
-            } catch {
-                dipleStatus = error.localizedDescription
-            }
-        } else {
-            dipleStatus = "Enter an address."
         }
     }
 }

@@ -3,8 +3,7 @@ import Foundation
 /// Everything the user configures, minus the two tokens (those live in the keychain).
 public struct AppSettings: Codable, Equatable, Sendable {
     public var absAddress: String = ""
-    public var dipleAddress: String = ""
-    /// Seconds before the press a snip should reach back. nil uses the server's default.
+    /// Seconds before the press a snip should reach back. nil uses the default, 45.
     public var captureSeconds: Double? = nil
     public var trigger: SnipTrigger = .doubleNext
     public var pressWindow: Double = 0.8
@@ -29,7 +28,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
     public var cacheCapGB: Double? = nil
     public var theme: AppTheme = .system
     /// What turns a snip's audio into words.
-    public var transcription: SnipTranscription = .server
+    public var transcription: SnipTranscription = .localHigh
     /// An OpenAI-compatible speech-to-text server, for `SnipTranscription.openAI`. Its key lives in the keychain.
     public var openAIAddress: String = ""
     public var openAIModel: String = "whisper-1"
@@ -39,14 +38,12 @@ public struct AppSettings: Codable, Equatable, Sendable {
     public var cacheCapBytes: Int64? { cacheCapGB.map { Int64($0 * 1_000_000_000) } }
 
     public var absURL: URL? { normalizeServerURL(absAddress) }
-    public var dipleURL: URL? { normalizeServerURL(dipleAddress) }
 
     // Decoding tolerates settings saved by an older build that lacked some keys.
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         let d = AppSettings()
         absAddress = try c.decodeIfPresent(String.self, forKey: .absAddress) ?? d.absAddress
-        dipleAddress = try c.decodeIfPresent(String.self, forKey: .dipleAddress) ?? d.dipleAddress
         captureSeconds = try c.decodeIfPresent(Double.self, forKey: .captureSeconds)
         trigger = (try? c.decodeIfPresent(SnipTrigger.self, forKey: .trigger)) ?? d.trigger
         pressWindow = try c.decodeIfPresent(Double.self, forKey: .pressWindow) ?? d.pressWindow
@@ -71,29 +68,23 @@ public struct AppSettings: Codable, Equatable, Sendable {
     }
 }
 
-/// Who transcribes the audio around a press. Every choice but `server` does it from the phone, which
-/// then sends the words along with the snip; the Diple server still snaps and cuts the clip.
+/// What turns the audio around a press into words. The phone always does it, on its own or by
+/// sending that audio to a speech-to-text server of the listener's choosing.
 public enum SnipTranscription: String, Codable, CaseIterable, Sendable {
     /// Apple's long-form on-device model (iOS 26 and later).
     case localHigh
     /// Apple's older on-device dictation recognizer.
     case localLow
-    /// The Diple server's own speech-to-text.
-    case server
-    /// An OpenAI-compatible endpoint the phone calls itself.
+    /// An OpenAI-compatible endpoint the phone calls.
     case openAI
 
     public var label: String {
         switch self {
-        case .localHigh: return "Local (high quality)"
-        case .localLow: return "Local (low quality)"
-        case .server: return "Remote (Diple server)"
-        case .openAI: return "Remote (OpenAI server)"
+        case .localHigh: return "On this iPhone (high quality)"
+        case .localLow: return "On this iPhone (low quality)"
+        case .openAI: return "OpenAI-compatible server"
         }
     }
-
-    /// True when the phone makes the transcript, on its own or by asking another server.
-    public var isFromPhone: Bool { self != .server }
 }
 
 /// The app's look. Colors and effects for each live in the app target.
@@ -109,7 +100,7 @@ public enum AppTheme: String, Codable, CaseIterable, Sendable {
     }
 }
 
-/// Where playback stopped on this device, and when, so it can be weighed against the server's copy.
+/// Where playback stopped on this device, and when, so it can be weighed against Audiobookshelf's copy.
 public struct LocalPosition: Codable, Equatable, Sendable {
     public var position: Double
     public var savedAt: Date

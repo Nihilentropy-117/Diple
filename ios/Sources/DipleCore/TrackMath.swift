@@ -1,6 +1,6 @@
 import Foundation
 
-/// Conversions between an item's timeline (what Audiobookshelf and the snip service use) and a
+/// Conversions between an item's timeline (what Audiobookshelf and snips use) and a
 /// position inside one of its audio files (what the audio player uses).
 public enum TrackMath {
     /// The track containing `position` and the offset into it. Positions past the end land in the last track.

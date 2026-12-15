@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Diple — snip quotes from your Audiobookshelf library</title>
-<meta name="description" content="A self-hosted audiobook and podcast player for Audiobookshelf. Press a button, keep the quote.">
+<meta name="description" content="An iPhone audiobook and podcast player for Audiobookshelf. Press a button, keep the quote.">
 <style>
   :root {
     --bg: #f6f1e7;
@@ -145,9 +145,9 @@
   <div>
     <div class="kicker">For the Audiobookshelf home lab crowd</div>
     <h1>Hear a good line.<br>Press a button.<br><em>Keep it.</em></h1>
-    <p class="lede">Diple is an iPhone player for your Audiobookshelf library that snips quotes while you listen. Double-tap skip on your steering wheel or headphones, and your own server turns that moment into a clean, sentence-aligned quote with its audio clip. Self-hosted. No accounts. No minute limits.</p>
+    <p class="lede">Diple is an iPhone player for your Audiobookshelf library that snips quotes while you listen. Double-tap skip on your steering wheel or headphones, and the phone turns that moment into a clean, sentence-aligned quote with its audio. Nothing extra to host. No accounts. No minute limits.</p>
     <div class="ctas">
-      <a class="btn primary" href="#setup">Run it at home</a>
+      <a class="btn primary" href="#setup">Set it up</a>
       <a class="btn ghost" href="https://github.com/nihilentropy-117/diple">View the source</a>
     </div>
   </div>
@@ -165,7 +165,7 @@
 
 <section id="how">
   <h2>How a snip works</h2>
-  <p class="sub">You keep your eyes on the road. The phone notes where you were; the server does the rest.</p>
+  <p class="sub">You keep your eyes on the road. The phone notes where you were, and does the rest itself.</p>
   <div class="steps">
     <div class="step">
       <h3>Press</h3>
@@ -173,11 +173,11 @@
     </div>
     <div class="step">
       <h3>Transcribe</h3>
-      <p>When the server is reachable, the phone uploads it. The server finds the same file in your library and runs Whisper over a window around the press.</p>
+      <p>The phone cuts a window of audio around the press out of the book and turns it into words: on the device, or with any OpenAI-compatible speech server you point it at.</p>
     </div>
     <div class="step">
       <h3>Keep</h3>
-      <p>The start snaps back to the beginning of the sentence; the end runs on to finish it. You get the quote text and an AAC clip, stored right beside the book.</p>
+      <p>The start snaps back to the beginning of the sentence; the end runs on to finish it. You get the quote text and its audio, kept on the phone and ready to export.</p>
     </div>
   </div>
 </section>
@@ -193,11 +193,11 @@
         <li><b>Double-press ▶▶ to snip</b>, from the lock screen, steering wheel, headset, or the in-app button</li>
         <li><b>Configurable trigger:</b> single or double press, ▶▶ or ◀◀, with an adjustable double-press window</li>
         <li><b>Confirmation chime</b> so you know it caught, eyes-free (can be turned off)</li>
-        <li><b>Offline queue:</b> snips land on disk and upload on their own when the server is back</li>
+        <li><b>Works in dead zones:</b> a downloaded book is snipped and transcribed with no network at all</li>
         <li><b>Sentence-aligned</b> start and end, so quotes never begin mid-word</li>
         <li><b>Adjustable reach:</b> choose how far back a snip looks (45 seconds by default)</li>
-        <li>An <b>AAC audio clip</b> for every quote</li>
-        <li><b>Automatic retries</b> if the transcriber was down</li>
+        <li>The <b>audio</b> of every quote, exportable as an AAC clip</li>
+        <li><b>Automatic retries</b> if a snip could not be transcribed</li>
       </ul>
     </div>
 
@@ -222,7 +222,7 @@
         <li><b>Previous / next</b> by chapter in a book (by file if it has no chapters), by publish order in a podcast</li>
         <li><b>Playback speed</b> from 0.8× to 2.5×</li>
         <li><b>Skip intervals</b> of 10 to 60 seconds, forward and back</li>
-        <li><b>Original files only</b>, never a transcode, so positions match the server exactly</li>
+        <li><b>Original files only</b>, never a transcode, so a position means the same thing streamed or downloaded</li>
         <li><b>Smart resume</b> from whichever heard it last, the phone or Audiobookshelf, and progress syncs back</li>
       </ul>
     </div>
@@ -230,7 +230,7 @@
     <div class="group">
       <h3>Library</h3>
       <ul>
-        <li><b>Saved copy of your library</b>, so browsing works with no server in reach</li>
+        <li><b>Saved copy of your library</b>, so browsing works with Audiobookshelf out of reach</li>
         <li><b>Search</b> across books and shows</li>
         <li><b>Sort</b> by title, author, series, recently added, recently played, or length</li>
         <li><b>Author and series folders</b>, with “No author” and “No series” catch-alls</li>
@@ -260,22 +260,15 @@
     </div>
 
     <div class="group wide">
-      <h3>The server</h3>
+      <h3>No server of its own</h3>
       <ul>
-        <li><b>Two Docker containers</b>: a small Rust snip service and a Whisper worker</li>
-        <li><b>Runs on CPU</b> by default (<code>small.en</code>, int8, fits a 2 GB card too)</li>
-        <li><b>Optional NVIDIA GPU</b> with one extra compose file</li>
-        <li><b>Transcriber on another box</b>: point it at a worker anywhere on your network</li>
-        <li><b>Local or hosted, per job</b>: send snips to any OpenAI-compatible speech API and keep long jobs local</li>
-        <li><b>Sidecars beside your audio</b> in a <code>.snips/</code> folder that Audiobookshelf ignores</li>
-        <li><b>Read-only library mode</b>: keep sidecars in a central folder instead</li>
-        <li><b>SQLite is only an index</b>: delete it and it rebuilds from the sidecars</li>
-        <li><b>Checksums</b> on every snip, so a re-encoded file is detectable</li>
-        <li><b>Path mapping</b> for when Audiobookshelf and Diple mount the library differently</li>
-        <li><b>M4B, M4A and MP3</b>, with exact cuts even in seek-index-less MP3s</li>
-        <li><b>Bearer token auth</b>, or none on a trusted LAN</li>
+        <li><b>Everything happens in the app</b>: cutting the audio, transcribing, snapping to sentences, storing</li>
+        <li><b>On-device transcription</b> with Apple's speech models, so audio never leaves the phone</li>
+        <li><b>Or your own transcriber</b>: any OpenAI-compatible speech API, hosted or on a box at home</li>
+        <li><b>Streamed or downloaded</b>: a snip is cut from the downloaded file, or from Audiobookshelf over the network</li>
+        <li><b>Export</b> to a folder of Markdown with audio clips, or to CSV, for Obsidian, Logseq or a spreadsheet</li>
+        <li><b>M4B, M4A and MP3</b></li>
         <li><b>Plain HTTP works</b> for home servers without certificates</li>
-        <li><b>Documented REST API</b> (OpenAPI) for building your own clients or scripts</li>
       </ul>
     </div>
   </div>
@@ -283,31 +276,21 @@
 
 <section id="setup">
   <h2>Setup, the short version</h2>
-  <p class="sub">If you already run Audiobookshelf in Docker, this is a ten-minute job.</p>
+  <p class="sub">If you already run Audiobookshelf, there is nothing else to install.</p>
   <div class="setup">
     <div>
-<pre><span class="c"># on the box with your library</span>
-git clone https://github.com/nihilentropy-117/diple
-cd diple
-cp .env.example .env   <span class="c"># fill it in</span>
-docker compose up -d --build
-
-<span class="c"># got a GPU?</span>
-docker compose -f compose.yml \
-  -f compose.gpu.yml up -d --build</pre>
       <ol>
         <li>Make an API key in Audiobookshelf under <b>Settings → API Keys</b>.</li>
-        <li>Set your library folders, the Audiobookshelf address, and a Diple token in <code>.env</code>.</li>
-        <li>In the app, open Settings, enter both addresses and keys, then tap <b>Test connections</b>.</li>
+        <li>In the app, open Settings, enter the Audiobookshelf address and the key, then tap <b>Test connection</b>.</li>
+        <li>Under <b>Transcription</b>, pick on-device, or enter the address of an OpenAI-compatible speech server.</li>
       </ol>
     </div>
     <div>
-      <p style="margin-top:0">Your snips live with your books, as plain files you own:</p>
-<div class="tree"><span class="d">Author/Title/</span>
-  book.m4b
-  <span class="s">.snips/</span>
-    <span class="s">book.m4b.json</span>   <span class="d">every snip + transcript</span>
-    <span class="s">7f3a….m4a</span>       <span class="d">one clip per snip</span></div>
+      <p style="margin-top:0">Your snips leave the phone as plain files you own:</p>
+<div class="tree"><span class="d">Diple snips 2026-12-14/</span>
+  <span class="s">The Long Way Down.md</span>   <span class="d">quotes in listening order</span>
+  <span class="s">clips/</span>
+    <span class="s">….m4a</span>               <span class="d">one clip per snip</span></div>
       <p>The iOS app builds from Linux with <a href="https://github.com/xtool-org/xtool">xtool</a>. No Mac needed: <code>cd ios &amp;&amp; xtool dev</code>.</p>
     </div>
   </div>
@@ -316,9 +299,9 @@ docker compose -f compose.yml \
 <section>
   <h2>Where it's at</h2>
   <div class="status">
-    <p><span class="dot"></span>Server and transcriber run end to end against Audiobookshelf 2.39 with real Whisper, on m4b and mp3.</p>
+    <p><span class="dot"></span>Snips are made entirely on the phone. The separate server earlier builds needed is gone.</p>
     <p><span class="dot"></span>The iOS app compiles in CI and ships to TestFlight.</p>
-    <p><span class="dot amber"></span>Early days. CarPlay, steering-wheel buttons and GPU transcription still need real-world miles. Bring your patience and your bug reports.</p>
+    <p><span class="dot amber"></span>Early days. CarPlay, steering-wheel buttons and on-device transcription still need real-world miles. Bring your patience and your bug reports.</p>
   </div>
 </section>
 

@@ -24,8 +24,8 @@ struct ReviewView: View {
     @State private var noteTouched = false
     @State private var working: String?
     @State private var errorText: String?
-    /// True when the screen shows the phone's copy: the server is out of reach or has edits to catch up on.
-    @State private var offline = false
+    /// True when the audio of this snip's transcript is not on the phone.
+    @State private var noAudio = false
     @State private var confirmExtend: ExtendSide?
     @State private var confirmDiscard = false
     @FocusState private var editing: Bool
@@ -65,11 +65,9 @@ struct ReviewView: View {
                 unavailable(detail)
             } else if let errorText {
                 ContentUnavailableView {
-                    Label("Can't load this snip", systemImage: "wifi.exclamationmark")
+                    Label("Can't show this snip", systemImage: "exclamationmark.triangle")
                 } description: {
                     Text(errorText)
-                } actions: {
-                    Button("Try again") { Task { await load() } }
                 }
             } else {
                 ProgressView()
@@ -80,6 +78,10 @@ struct ReviewView: View {
         .navigationTitle(detail?.media?.episodeTitle ?? detail?.media?.title ?? "Snip")
         .navigationBarTitleDisplayMode(.inline)
         .task { await load() }
+        // The snip finished transcribing while this screen was waiting on it.
+        .onChange(of: model.snipRevision) { _, _ in
+            if detail?.window == nil { Task { await load() } }
+        }
         .onDisappear { audio.pause() }
         .confirmationDialog(
             "Transcribing more rebuilds the whole transcript from scratch. Your corrections to this snip's text will be lost.",
@@ -96,12 +98,18 @@ struct ReviewView: View {
     }
 
     private func unavailable(_ detail: SnipDetail) -> some View {
-        ContentUnavailableView {
-            Label(detail.isBusy ? "Still processing" : "Nothing to review", systemImage: detail.isBusy ? "hourglass" : "exclamationmark.triangle")
+        let busy = detail.isBusy || model.transcribing.contains(snipID)
+        return ContentUnavailableView {
+            Label(busy ? "Transcribing" : "Nothing to review", systemImage: busy ? "hourglass" : "exclamationmark.triangle")
         } description: {
-            Text(detail.error ?? "The server has no transcript for this snip yet.")
+            Text(
+                busy
+                    ? "The audio around this snip is being turned into words."
+                    : detail.error ?? "This snip's transcript was never copied to this phone.")
         } actions: {
-            Button("Refresh") { Task { await load() } }
+            if detail.isFailed && !busy {
+                Button("Try again") { Task { await model.retrySnip(id: snipID) } }
+            }
             Button("Discard", role: .destructive) { confirmDiscard = true }
         }
     }
@@ -115,14 +123,6 @@ struct ReviewView: View {
                 if let errorText {
                     Text(errorText).font(.footnote).foregroundStyle(.orange)
                 }
-                if offline {
-                    Label(
-                        "Offline. Changes are kept on this phone and sent when the server is back. Transcribing more needs the server.",
-                        systemImage: "wifi.slash"
-                    )
-                    .font(.footnote).foregroundStyle(.secondary)
-                }
-
                 extendButton(.before, enabled: window.startS > 0.5)
 
                 VStack(alignment: .leading, spacing: 6) {
@@ -134,7 +134,7 @@ struct ReviewView: View {
                     }
                 }
 
-                extendButton(.after, enabled: window.endS < (detail.file?.durationS ?? .greatestFiniteMagnitude) - 0.5)
+                extendButton(.after, enabled: window.endS < fileDuration(detail) - 0.5)
 
                 Divider()
 
@@ -254,7 +254,7 @@ struct ReviewView: View {
             .frame(maxWidth: .infinity)
         }
         .buttonStyle(.bordered)
-        .disabled(!enabled || working != nil || offline)
+        .disabled(!enabled || working != nil)
     }
 
     private func controls(_ window: SnipDetail.Window) -> some View {
@@ -290,10 +290,8 @@ struct ReviewView: View {
             }
             .buttonStyle(.bordered)
             .font(.footnote)
-            if audio.failed {
-                Text(offline
-                    ? "The audio for this snip isn't saved on this phone."
-                    : "The audio for this stretch couldn't be loaded. The server may be out of reach.")
+            if noAudio || audio.failed {
+                Text(noAudio ? "The audio for this snip isn't on this phone." : "The audio for this snip couldn't be played.")
                     .font(.caption).foregroundStyle(.orange)
             }
         }
@@ -312,15 +310,13 @@ struct ReviewView: View {
     }
 
     /// Typed corrections belong to the range they were typed for. Before the range moves they are
-    /// written to the server's transcript, so the move starts from corrected words.
+    /// written into the transcript, so the move starts from corrected words.
     private func commitTextIfNeeded() async -> Bool {
         guard textTouched else { return true }
         working = "Saving your corrections…"
         defer { working = nil }
         do {
-            let result = try await model.updateSnip(id: snipID, pendingUpdate(reviewed: nil))
-            apply(result.snip)
-            offline = result.offline
+            apply(try await model.updateSnip(id: snipID, pendingUpdate(reviewed: nil)))
             errorText = nil
             return true
         } catch {
@@ -364,7 +360,13 @@ struct ReviewView: View {
         }
     }
 
-    // MARK: Server calls
+    // MARK: Loading and saving
+
+    /// Length of the audio file the snip was cut from, or no limit when it is not known.
+    private func fileDuration(_ detail: SnipDetail) -> Double {
+        guard let duration = detail.file?.durationS, duration > 0 else { return .greatestFiniteMagnitude }
+        return duration
+    }
 
     private func apply(_ fresh: SnipDetail) {
         detail = fresh
@@ -380,31 +382,25 @@ struct ReviewView: View {
             note = fresh.note ?? ""
         }
         Task {
-            // The phone's copy of the audio when there is one, the server's otherwise.
-            if let url = await model.snipAudioURL(fresh), detail?.window == fresh.window {
-                audio.load(url)
-            }
+            let url = await model.snipAudioURL(fresh)
+            guard detail?.window == fresh.window else { return }
+            noAudio = url == nil && fresh.window != nil
+            if let url { audio.load(url) }
         }
     }
 
     private func load() async {
-        guard model.diple != nil else {
-            errorText = "Add your Diple server in Settings."
+        mainPlayer.pause()
+        guard let found = await model.snipDetail(id: snipID) else {
+            errorText = "This snip is no longer on the phone."
             return
         }
-        mainPlayer.pause()
-        do {
-            let result = try await model.snipDetail(id: snipID)
-            apply(result.snip)
-            offline = result.offline
-            errorText = nil
-        } catch {
-            errorText = error.localizedDescription
-        }
+        apply(found)
+        errorText = nil
     }
 
-    /// The changes on screen as one update. Text is sent only when it was typed; the server then
-    /// corrects its transcript with it. A moved range otherwise takes its text from the transcript.
+    /// The changes on screen as one update. Text is included only when it was typed; it then
+    /// corrects the transcript. A moved range otherwise takes its text from the transcript.
     private func pendingUpdate(reviewed: Bool?) -> SnipUpdate {
         SnipUpdate(
             startS: boundsChanged ? start : nil,
@@ -415,11 +411,10 @@ struct ReviewView: View {
     }
 
     private func save() async {
-        working = boundsChanged && !offline ? "Cutting the new clip…" : "Saving…"
+        working = "Saving…"
         defer { working = nil }
         do {
-            let result = try await model.updateSnip(id: snipID, pendingUpdate(reviewed: true))
-            if result.offline { model.show("Saved on this phone. It syncs when the server is back.") }
+            _ = try await model.updateSnip(id: snipID, pendingUpdate(reviewed: true))
             dismiss()
         } catch {
             errorText = error.localizedDescription
@@ -427,43 +422,25 @@ struct ReviewView: View {
     }
 
     private func extend(_ side: ExtendSide) async {
-        guard let diple = model.diple else { return }
         confirmExtend = nil
         working = "Transcribing 60 more seconds. This can take a minute…"
         defer { working = nil }
         do {
             // Keep any moved edges: they are saved first, then the wider transcript is built around them.
             if boundsChanged {
-                guard try await !model.updateSnip(id: snipID, SnipUpdate(startS: start, endS: end)).offline else {
-                    offline = true
-                    errorText = "Transcribing more needs the server, and it is out of reach."
-                    return
-                }
+                _ = try await model.updateSnip(id: snipID, SnipUpdate(startS: start, endS: end))
             }
-            try await diple.extend(id: snipID, before: side == .before ? 60 : 0, after: side == .after ? 60 : 0)
+            let wider = try await model.extendSnip(id: snipID, before: side == .before ? 60 : 0, after: side == .after ? 60 : 0)
             audio.reset()
-            for _ in 0..<300 {
-                try await Task.sleep(nanoseconds: 1_000_000_000)
-                let fresh = try await diple.snip(id: snipID)
-                if !fresh.isBusy {
-                    await model.keepSnip(fresh)
-                    apply(fresh)
-                    errorText = fresh.isReady ? nil : (fresh.error ?? "The wider transcript failed.")
-                    return
-                }
-            }
-            errorText = "Still transcribing. Pull to refresh the Snips list in a moment."
+            apply(wider)
+            errorText = nil
         } catch {
             errorText = error.localizedDescription
         }
     }
 
     private func discard() async {
-        do {
-            try await model.deleteSnip(id: snipID)
-            dismiss()
-        } catch {
-            errorText = error.localizedDescription
-        }
+        await model.deleteSnip(id: snipID)
+        dismiss()
     }
 }

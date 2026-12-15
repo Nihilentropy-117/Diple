@@ -3,10 +3,10 @@ import Foundation
 import FoundationNetworking
 #endif
 
-/// The stretch of one audio file the phone transcribes for a snip. Follows the server's defaults:
-/// the capture span, 30 seconds more before it, and 15 seconds after the press.
+/// The stretch of one audio file transcribed for a snip: the capture span, 30 seconds more
+/// before it, and 15 seconds after the press.
 public struct SnipWindowPlan: Equatable, Sendable {
-    /// Seconds before the press a snip covers when the user left "Reach back" on the server default.
+    /// Seconds before the press a snip covers when "Reach back" is left on its default.
     public static let defaultCapture = 45.0
     static let lookbackExtra = 30.0
     static let lookahead = 15.0
@@ -37,13 +37,7 @@ public struct SnipWindowPlan: Equatable, Sendable {
 
     /// Words timed from the start of the cut-out audio, moved onto the file's timeline.
     public func window(words: [TranscriptWord], language: String?) -> SnipRequest.Window {
-        func place(_ t: Double) -> Double { ((startS + max(0, t)) * 1000).rounded() / 1000 }
-        let placed =
-            words
-            .map { TranscriptWord(w: $0.w.trimmingCharacters(in: .whitespacesAndNewlines), s: place($0.s), e: place(max($0.s, $0.e))) }
-            .filter { !$0.w.isEmpty }
-            .sorted { $0.s < $1.s }
-        return SnipRequest.Window(startS: startS, endS: endS, language: language, words: placed)
+        SnipRequest.Window(startS: startS, endS: endS, language: language, words: SnipCut.place(words, at: startS))
     }
 }
 
@@ -186,7 +180,6 @@ public struct OpenAITranscriber: Sendable {
     /// Some models (OpenAI's whisper-1 among them) punctuate `text` but strip punctuation from the
     /// timed words, and sentence snapping reads it off the words. Walk both in step and give each
     /// word the spelling `text` has for it. Words that cannot be matched keep what they had.
-    /// A port of the server's `stt::restore_punctuation`.
     static func restorePunctuation(_ timed: [TranscriptWord], text: String) -> [TranscriptWord] {
         let lookahead = 6
         var words = timed

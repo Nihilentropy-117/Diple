@@ -338,9 +338,9 @@ extension ABSItemDetail {
     }
 }
 
-// MARK: - Diple
+// MARK: - Snips
 
-/// What the phone sends when the snip button is pressed. Mirrors `CreateSnip` in contracts/openapi.yaml.
+/// What a press of the snip button records: which item, where in it, and when.
 public struct SnipRequest: Codable, Equatable, Sendable {
     public struct Source: Codable, Equatable, Sendable {
         public var absItemID: String
@@ -351,7 +351,7 @@ public struct SnipRequest: Codable, Equatable, Sendable {
             case absEpisodeID = "abs_episode_id"
         }
 
-        // The server also makes snips from a bare file path; those carry no item id.
+        // Snips kept from before the app stood alone may carry no item id.
         public init(from decoder: Decoder) throws {
             let c = try decoder.container(keyedBy: CodingKeys.self)
             absItemID = try c.decodeIfPresent(String.self, forKey: .absItemID) ?? ""
@@ -364,17 +364,17 @@ public struct SnipRequest: Codable, Equatable, Sendable {
         }
     }
 
-    /// Lowercase UUID generated on the phone, so a retried upload cannot create a duplicate.
+    /// Lowercase UUID generated at the press.
     public var id: String
     public var source: Source
     public var positionS: Double
     public var pressedAt: String
     public var captureS: Double?
     public var note: String?
-    /// Words the phone transcribed itself. The server uses them instead of its own speech-to-text.
+    /// The words around the press, once they have been transcribed.
     public var window: Window?
 
-    /// A transcript made from the phone. Times are seconds on the audio file's timeline.
+    /// A transcript of one stretch of audio. Times are seconds on the audio file's timeline.
     public struct Window: Codable, Equatable, Sendable {
         public var startS: Double
         public var endS: Double
@@ -421,7 +421,7 @@ public struct SnipRequest: Codable, Equatable, Sendable {
     }
 }
 
-/// A snip as the server reports it. Mirrors the parts of `Snip` the app shows.
+/// A snip as the lists show it: everything but the transcript window.
 public struct SnipSummary: Codable, Identifiable, Equatable, Sendable {
     public struct Media: Codable, Equatable, Sendable {
         public let title: String?
@@ -432,9 +432,15 @@ public struct SnipSummary: Codable, Identifiable, Equatable, Sendable {
             case title, author
             case episodeTitle = "episode_title"
         }
+
+        public init(title: String?, author: String?, episodeTitle: String?) {
+            self.title = title
+            self.author = author
+            self.episodeTitle = episodeTitle
+        }
     }
 
-    /// The part of the server's file record the app needs.
+    /// Where the snip's audio file sits in its item.
     public struct File: Codable, Equatable, Sendable {
         /// Where the snip's audio file starts on the item's timeline. 0 for single-file items.
         public let trackStartS: Double?
@@ -442,25 +448,32 @@ public struct SnipSummary: Codable, Identifiable, Equatable, Sendable {
         enum CodingKeys: String, CodingKey {
             case trackStartS = "track_start_s"
         }
+
+        public init(trackStartS: Double?) {
+            self.trackStartS = trackStartS
+        }
     }
 
     public let id: String
+    /// `pending` from the press, `processing` while the audio is cut and transcribed, then `ready` or `failed`.
     public var status: String
     public var error: String?
     public var text: String?
     public var note: String?
-    public let media: Media?
+    public var media: Media?
     public let positionS: Double
     public var startS: Double?
     public var endS: Double?
     public var reviewedAt: String?
     public var textEdited: Bool?
     public let createdAt: String?
-    /// Changes whenever the server saves the snip, from any client.
+    /// Changes whenever the snip is saved.
     public var updatedAt: String?
-    public let file: File?
-    /// Which Audiobookshelf item the snip came from. Lets the phone list a book's snips with no server.
+    public var file: File?
+    /// Which Audiobookshelf item the snip came from.
     public let source: SnipRequest.Source?
+    /// Seconds before the press the snip aims to cover. nil means the default.
+    public var captureS: Double?
 
     enum CodingKeys: String, CodingKey {
         case id, status, error, text, note, media, file, source
@@ -471,6 +484,27 @@ public struct SnipSummary: Codable, Identifiable, Equatable, Sendable {
         case textEdited = "text_edited"
         case createdAt = "created_at"
         case updatedAt = "updated_at"
+        case captureS = "capture_s"
+    }
+
+    /// A snip as it stands the moment the button is pressed: nothing cut or transcribed yet.
+    public init(pressed request: SnipRequest, media: Media?) {
+        id = request.id
+        status = "pending"
+        error = nil
+        text = nil
+        note = request.note
+        self.media = media
+        positionS = request.positionS
+        startS = nil
+        endS = nil
+        reviewedAt = nil
+        textEdited = nil
+        createdAt = request.pressedAt
+        updatedAt = request.pressedAt
+        file = nil
+        source = request.source
+        captureS = request.captureS
     }
 
     public var isReviewed: Bool { reviewedAt != nil }
@@ -494,10 +528,6 @@ public struct SnipSummary: Codable, Identifiable, Equatable, Sendable {
     public var sourceLabel: String {
         [media?.title, media?.episodeTitle].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
     }
-}
-
-struct RawSnipList: Decodable {
-    let snips: [SnipSummary]
 }
 
 /// One transcribed word; times are seconds on the audio file's timeline.
@@ -525,31 +555,44 @@ public struct SnipDetail: Codable, Identifiable, Equatable, Sendable {
             case startS = "start_s"
             case endS = "end_s"
         }
+
+        public init(startS: Double, endS: Double, words: [TranscriptWord]) {
+            self.startS = startS
+            self.endS = endS
+            self.words = words
+        }
     }
 
     public struct File: Codable, Equatable, Sendable {
+        /// Length of the audio file the snip was cut from. 0 when it is not known.
         public let durationS: Double
+        /// The press, on that file's timeline.
         public let offsetS: Double
 
         enum CodingKeys: String, CodingKey {
             case durationS = "duration_s"
             case offsetS = "offset_s"
         }
+
+        public init(durationS: Double, offsetS: Double) {
+            self.durationS = durationS
+            self.offsetS = offsetS
+        }
     }
 
     public let id: String
-    public let status: String
-    public let error: String?
+    public var status: String
+    public var error: String?
     public var text: String?
     public var note: String?
-    public let media: SnipSummary.Media?
+    public var media: SnipSummary.Media?
     public var startS: Double?
     public var endS: Double?
     public var window: Window?
-    public let file: File?
+    public var file: File?
     public var reviewedAt: String?
     public var textEdited: Bool?
-    public let updatedAt: String?
+    public var updatedAt: String?
 
     enum CodingKeys: String, CodingKey {
         case id, status, error, text, note, media, window, file
@@ -560,17 +603,35 @@ public struct SnipDetail: Codable, Identifiable, Equatable, Sendable {
         case updatedAt = "updated_at"
     }
 
+    /// What is known of a snip from its list row alone: no transcript window.
+    public init(row: SnipSummary) {
+        id = row.id
+        status = row.status
+        error = row.error
+        text = row.text
+        note = row.note
+        media = row.media
+        startS = row.startS
+        endS = row.endS
+        window = nil
+        file = nil
+        reviewedAt = row.reviewedAt
+        textEdited = row.textEdited
+        updatedAt = row.updatedAt
+    }
+
     public var isReady: Bool { status == "ready" }
+    public var isFailed: Bool { status == "failed" }
     public var isBusy: Bool { status == "pending" || status == "processing" }
 }
 
-/// Changes sent when a snip is reviewed. nil fields are left as they are.
+/// Changes made when a snip is reviewed. nil fields are left as they are.
 public struct SnipUpdate: Codable, Equatable, Sendable {
     public var startS: Double?
     public var endS: Double?
     public var text: String?
     public var reviewed: Bool?
-    /// nil leaves the note alone. An empty string clears it: the server stores a blank note as none.
+    /// nil leaves the note alone. An empty string clears it.
     public var note: String?
 
     enum CodingKeys: String, CodingKey {

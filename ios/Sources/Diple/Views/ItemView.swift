@@ -100,7 +100,7 @@ struct ItemView: View {
                     NavigationLink {
                         ReviewView(snipID: snip.id)
                     } label: {
-                        SnipRow(snip: snip, showSource: false, unsynced: model.unsyncedSnips.contains(snip.id))
+                        SnipRow(snip: snip, showSource: false, working: model.transcribing.contains(snip.id))
                     }
                 }
             }
