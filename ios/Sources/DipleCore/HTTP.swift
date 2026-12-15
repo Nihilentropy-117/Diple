@@ -32,30 +32,10 @@ public enum APIError: Error, Equatable, LocalizedError {
         return " It said: \(text)"
     }
 
-    /// True when the same request could succeed later with nothing changed: offline, a server
-    /// that is down or busy. A rejected token is not: trying again helps only once it is replaced.
-    public var isRetryable: Bool {
-        switch self {
-        case .transport: return true
-        case .http(let status, _): return status == 408 || status == 429 || status >= 500
-        case .badURL, .decoding: return false
-        }
-    }
-
     /// True when the server turned the token down. Nothing gets through until it is changed.
     public var isRejectedToken: Bool {
         if case .http(let status, _) = self { return status == 401 || status == 403 }
         return false
-    }
-
-    /// True when the server could not be reached at all: no network, or a proxy answering for a
-    /// server that is down. The request itself may be fine, so it is worth keeping for later.
-    public var isUnreachable: Bool {
-        switch self {
-        case .transport: return true
-        case .http(let status, _): return status == 502 || status == 503 || status == 504
-        case .badURL, .decoding: return false
-        }
     }
 }
 

@@ -71,8 +71,6 @@ final class AppModel: ObservableObject {
         let loaded = defaults.data(forKey: Self.settingsKey).flatMap { try? JSONDecoder().decode(AppSettings.self, from: $0) }
         settings = loaded ?? AppSettings()
         absToken = Keychain.get("abs-token")
-        // Left over from builds that talked to a Diple server.
-        Keychain.set("", for: "diple-token")
         openAIKey = Keychain.get("openai-key")
         positions =
             defaults.data(forKey: Self.positionsKey).flatMap { try? JSONDecoder().decode([String: LocalPosition].self, from: $0) } ?? [:]
@@ -82,9 +80,7 @@ final class AppModel: ObservableObject {
         let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
         AppLog.shared.start(file: support.appendingPathComponent("log.txt"))
         store = LibraryStore(directory: support.appendingPathComponent("Library", isDirectory: true))
-        snipStore = SnipStore(
-            directory: support.appendingPathComponent("Snips", isDirectory: true),
-            legacyQueue: support.appendingPathComponent("snip-queue.json"))
+        snipStore = SnipStore(directory: support.appendingPathComponent("Snips", isDirectory: true))
         library = store.loadSnapshot()
         for problem in snipStore.startupProblems { AppLog.note("snip", problem) }
         snipProblem = snipStore.startupProblems.first

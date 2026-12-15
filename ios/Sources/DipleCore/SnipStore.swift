@@ -86,9 +86,7 @@ public actor SnipStore {
     /// Empty on a normal launch.
     public nonisolated let startupProblems: [String]
 
-    /// `legacyQueue` is the file an older build kept presses in while they waited to upload.
-    /// Those presses, and edits that build had not sent yet, are folded into the store once.
-    public init(directory: URL, legacyQueue: URL? = nil) {
+    public init(directory: URL) {
         dir = directory
         var problems: [String] = []
         do {
@@ -98,7 +96,6 @@ public actor SnipStore {
         }
         var list = Self.loadList(in: directory, problems: &problems)
         Self.finishInterruptedSave(in: directory, list: &list, problems: &problems)
-        Self.adoptLegacy(in: directory, queue: legacyQueue, list: &list, problems: &problems)
         saved = list
         startupProblems = problems
     }
@@ -267,89 +264,6 @@ public actor SnipStore {
             }
         }
         try? FileManager.default.removeItem(at: journal)
-    }
-
-    // MARK: Carrying over an older build's data
-
-    private struct LegacyEdit: Decodable {
-        let snipID: String
-        let update: SnipUpdate?
-        let madeAt: String?
-    }
-
-    private struct LegacyPending: Decodable {
-        let request: SnipRequest
-        let title: String?
-    }
-
-    /// A legacy file's contents. A file that cannot be understood is renamed, not deleted, so
-    /// it is neither lost nor tried again at every launch.
-    private static func legacy<T: Decodable>(_ type: T.Type, at file: URL, problems: inout [String]) -> T? {
-        do {
-            return try JSONFile.read(T.self, at: file)
-        } catch {
-            let aside = file.appendingPathExtension("unreadable")
-            try? FileManager.default.removeItem(at: aside)
-            try? FileManager.default.moveItem(at: file, to: aside)
-            problems.append(
-                "\(file.lastPathComponent), left by an older build, could not be read and was kept as \(aside.lastPathComponent).")
-            return nil
-        }
-    }
-
-    /// Fold in what an older build left: edits made while its server was out of reach, which
-    /// were only ever applied on top of the kept copy when read, and presses still waiting to
-    /// upload. The old files go only after everything they held is safely on disk here; if a
-    /// write fails they stay, and the next launch carries them over again.
-    private static func adoptLegacy(in dir: URL, queue: URL?, list: inout Saved, problems: inout [String]) {
-        let editsFile = dir.appendingPathComponent("edits.json")
-        var done: [URL] = []
-        var details: [SnipDetail] = []
-        var discarded: [String] = []
-        var merged = list
-
-        if let edits = legacy([LegacyEdit].self, at: editsFile, problems: &problems) {
-            done.append(editsFile)
-            for edit in edits {
-                guard let i = merged.snips.firstIndex(where: { $0.id == edit.snipID }) else { continue }
-                guard let update = edit.update else {
-                    merged.snips.remove(at: i)
-                    discarded.append(edit.snipID)
-                    continue
-                }
-                let date = edit.madeAt.flatMap { ISO8601DateFormatter().date(from: $0) } ?? Date()
-                let before = details.last { $0.id == edit.snipID } ?? rawDetail(edit.snipID, in: dir) ?? SnipDetail(row: merged.snips[i])
-                let changed = update.applied(to: before, at: date)
-                if changed.window != nil {
-                    details.removeAll { $0.id == changed.id }
-                    details.append(changed)
-                }
-                merged.snips[i] = row(merged.snips[i], from: changed)
-            }
-        }
-        if let queue, let queued = legacy([LegacyPending].self, at: queue, problems: &problems) {
-            done.append(queue)
-            for item in queued where !merged.snips.contains(where: { $0.id == item.request.id }) {
-                let media = item.title.map { SnipSummary.Media(title: $0, author: nil, episodeTitle: nil) }
-                merged.snips.insert(SnipSummary(pressed: item.request, media: media), at: 0)
-            }
-        }
-        guard !done.isEmpty else { return }
-
-        // The snips are usable this session either way.
-        list = merged
-        do {
-            for snip in details { try JSONFile.write(snip, to: detailFile(snip.id, in: dir)) }
-            try JSONFile.write(merged, to: listFile(in: dir))
-        } catch {
-            problems.append("Snips from an older build could not be saved yet and will be carried over again: \(error.localizedDescription)")
-            return
-        }
-        for id in discarded {
-            try? FileManager.default.removeItem(at: detailFile(id, in: dir))
-            removeAudio(id: id, in: dir)
-        }
-        for file in done { try? FileManager.default.removeItem(at: file) }
     }
 
     // MARK: Writing

@@ -455,7 +455,7 @@ extension ABSItemDetail {
 // MARK: - Snips
 
 /// What a press of the snip button records: which item, where in it, and when.
-public struct SnipRequest: Codable, Equatable, Sendable {
+public struct SnipRequest: Equatable, Sendable {
     public struct Source: Codable, Equatable, Sendable {
         public var absItemID: String
         public var absEpisodeID: String?
@@ -485,36 +485,6 @@ public struct SnipRequest: Codable, Equatable, Sendable {
     public var pressedAt: String
     public var captureS: Double?
     public var note: String?
-    /// The words around the press, once they have been transcribed.
-    public var window: Window?
-
-    /// A transcript of one stretch of audio. Times are seconds on the audio file's timeline.
-    public struct Window: Codable, Equatable, Sendable {
-        public var startS: Double
-        public var endS: Double
-        public var language: String?
-        public var words: [TranscriptWord]
-
-        enum CodingKeys: String, CodingKey {
-            case language, words
-            case startS = "start_s"
-            case endS = "end_s"
-        }
-
-        public init(startS: Double, endS: Double, language: String? = nil, words: [TranscriptWord]) {
-            self.startS = startS
-            self.endS = endS
-            self.language = language
-            self.words = words
-        }
-    }
-
-    enum CodingKeys: String, CodingKey {
-        case id, source, note, window
-        case positionS = "position_s"
-        case pressedAt = "pressed_at"
-        case captureS = "capture_s"
-    }
 
     public init(
         id: UUID = UUID(), itemID: String, episodeID: String?, position: Double, pressedAt: Date = Date(),
@@ -771,19 +741,13 @@ public struct SnipDetail: Codable, Identifiable, Equatable, Sendable {
 }
 
 /// Changes made when a snip is reviewed. nil fields are left as they are.
-public struct SnipUpdate: Codable, Equatable, Sendable {
+public struct SnipUpdate: Equatable, Sendable {
     public var startS: Double?
     public var endS: Double?
     public var text: String?
     public var reviewed: Bool?
     /// nil leaves the note alone. An empty string clears it.
     public var note: String?
-
-    enum CodingKeys: String, CodingKey {
-        case text, reviewed, note
-        case startS = "start_s"
-        case endS = "end_s"
-    }
 
     public init(startS: Double? = nil, endS: Double? = nil, text: String? = nil, reviewed: Bool? = nil, note: String? = nil) {
         self.startS = startS

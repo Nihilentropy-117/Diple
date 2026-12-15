@@ -31,8 +31,6 @@ public struct DictationEndpointer: Sendable {
         lastHeardAt = now
     }
 
-    public var hasHeardSpeech: Bool { lastHeardAt != nil }
-
     public func shouldStop(at now: TimeInterval) -> Bool {
         guard let startedAt else { return false }
         if now - startedAt >= maxLength { return true }
