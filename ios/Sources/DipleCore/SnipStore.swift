@@ -60,6 +60,10 @@ public actor SnipStore {
     public struct Failure: Error, LocalizedError, Equatable {
         public let message: String
         public var errorDescription: String? { message }
+
+        public init(message: String) {
+            self.message = message
+        }
     }
 
     private struct Saved: Codable {

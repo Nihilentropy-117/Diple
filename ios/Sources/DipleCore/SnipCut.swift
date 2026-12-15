@@ -11,6 +11,10 @@ public enum SnipCut {
     public struct Failure: Error, LocalizedError, Equatable {
         public let message: String
         public var errorDescription: String? { message }
+
+        public init(message: String) {
+            self.message = message
+        }
     }
 
     static func round3(_ v: Double) -> Double { (v * 1000).rounded() / 1000 }
