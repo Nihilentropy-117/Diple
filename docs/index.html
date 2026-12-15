@@ -11,13 +11,14 @@
 <div class="wrap">
 
 <nav>
-  <a class="logo" href="#"><span>&gt;</span> Diple</a>
-  <ul>
-    <li><a href="#how">How it works</a></li>
-    <li><a href="#features">Features</a></li>
-    <li><a href="#setup">Setup</a></li>
+  <a class="logo" href="index.html"><span>&gt;</span> Diple</a>
+  <button class="menu-btn" aria-label="Menu" aria-expanded="false" aria-controls="menu"><span></span><span></span><span></span></button>
+  <ul id="menu">
+    <li><a href="index.html#how">How it works</a></li>
+    <li><a href="index.html#features">Features</a></li>
+    <li><a href="index.html#setup">Setup</a></li>
     <li><a href="remote.html">Away from home</a></li>
-    <li><a href="https://github.com/nihilentropy-117/diple">GitHub</a></li>
+    <li><a class="navcta" href="https://github.com/nihilentropy-117/diple/issues/new?template=testflight.yml">Request TestFlight</a></li>
   </ul>
 </nav>
 
@@ -27,20 +28,11 @@
     <h1>Hear a good line.<br>Press a button.<br><em>Keep it.</em></h1>
     <p class="lede">Diple is an iPhone player for your Audiobookshelf library that snips quotes while you listen. Double-tap skip on your steering wheel or headphones, and the phone turns that moment into a clean, sentence-aligned quote with its audio. Nothing extra to host. No accounts. No minute limits.</p>
     <div class="ctas">
-      <a class="btn primary" href="#setup">Set it up</a>
-      <a class="btn ghost" href="https://github.com/nihilentropy-117/diple">View the source</a>
+      <a class="btn primary" href="https://github.com/nihilentropy-117/diple/issues/new?template=testflight.yml">Request TestFlight access</a>
+      <a class="btn ghost" href="#setup">Set it up</a>
     </div>
   </div>
 
-  <div class="phone" aria-hidden="true">
-    <div class="screen">
-      <div class="cover">The Long Way Down<small>Chapter 12 · 1.2×</small></div>
-      <div class="scrub"></div>
-      <div class="times"><span>4:12:07</span><span>−6:48:31</span></div>
-      <div class="controls"><span>⏮</span><span>↺15</span><span class="play">❚❚</span><span>30↻</span><span>⏭</span></div>
-      <div class="snipped"><b>SNIPPED · 0:42</b>“You don't get to choose the weather, only the coat you wear into it.”</div>
-    </div>
-  </div>
 </header>
 
 <section id="how">
@@ -120,22 +112,13 @@
       </ul>
     </div>
 
-    <div class="group">
+    <div class="group wide">
       <h3>Downloads</h3>
       <ul>
         <li><b>Download anything</b> for offline play</li>
         <li><b>Auto-download</b> new episodes per show, keeping the newest few</li>
         <li><b>Storage limit</b> that clears finished items first, then the least recently played</li>
         <li><b>Pin</b> items so they're never evicted</li>
-      </ul>
-    </div>
-
-    <div class="group">
-      <h3>Looks</h3>
-      <ul>
-        <li><b>Standard</b>: clean, native iOS</li>
-        <li><b>Cyber / Glitchpunk</b>: neon cyan and hot pink on near-black, glitchy edges</li>
-        <li><b>Retro PC</b>: blue-screen DOS palette, monospaced everything</li>
       </ul>
     </div>
 
@@ -172,7 +155,6 @@
   <span class="s">The Long Way Down.md</span>   <span class="d">quotes in listening order</span>
   <span class="s">clips/</span>
     <span class="s">….m4a</span>               <span class="d">one clip per snip</span></div>
-      <p>The iOS app builds from Linux with <a href="https://github.com/xtool-org/xtool">xtool</a>. No Mac needed: <code>cd ios &amp;&amp; xtool dev</code>.</p>
     </div>
   </div>
 </section>
@@ -187,16 +169,24 @@
   <h2>Where it's at</h2>
   <div class="status">
     <p><span class="dot"></span>Snips are made entirely on the phone. Audiobookshelf is the only server involved.</p>
-    <p><span class="dot"></span>The iOS app compiles in CI and ships to TestFlight.</p>
+    <p><span class="dot"></span>The app is in testing on TestFlight. <a href="https://github.com/nihilentropy-117/diple/issues/new?template=testflight.yml">Request access</a>.</p>
     <p><span class="dot amber"></span>Early days. CarPlay, steering-wheel buttons and on-device transcription still need real-world miles. Bring your patience and your bug reports.</p>
   </div>
 </section>
 
 <footer>
   <span>Diple. Named for the <i>diple</i> (&gt;), the old scribes' mark for “this line is worth quoting.”</span>
-  <a href="https://github.com/nihilentropy-117/diple">github.com/nihilentropy-117/diple</a>
 </footer>
 
 </div>
+<script>
+  (function () {
+    var btn = document.querySelector(".menu-btn"), menu = document.getElementById("menu");
+    function set(open) { menu.classList.toggle("open", open); btn.setAttribute("aria-expanded", open); }
+    btn.addEventListener("click", function () { set(!menu.classList.contains("open")); });
+    menu.addEventListener("click", function (e) { if (e.target.tagName === "A") set(false); });
+    document.addEventListener("keydown", function (e) { if (e.key === "Escape") set(false); });
+  })();
+</script>
 </body>
 </html>

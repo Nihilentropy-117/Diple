@@ -12,12 +12,13 @@
 
 <nav>
   <a class="logo" href="index.html"><span>&gt;</span> Diple</a>
-  <ul>
+  <button class="menu-btn" aria-label="Menu" aria-expanded="false" aria-controls="menu"><span></span><span></span><span></span></button>
+  <ul id="menu">
     <li><a href="index.html#how">How it works</a></li>
     <li><a href="index.html#features">Features</a></li>
     <li><a href="index.html#setup">Setup</a></li>
     <li><a href="remote.html">Away from home</a></li>
-    <li><a href="https://github.com/nihilentropy-117/diple">GitHub</a></li>
+    <li><a class="navcta" href="https://github.com/nihilentropy-117/diple/issues/new?template=testflight.yml">Request TestFlight</a></li>
   </ul>
 </nav>
 
@@ -100,9 +101,17 @@
 
 <footer>
   <span>Diple. Named for the <i>diple</i> (&gt;), the old scribes' mark for “this line is worth quoting.”</span>
-  <a href="https://github.com/nihilentropy-117/diple">github.com/nihilentropy-117/diple</a>
 </footer>
 
 </div>
+<script>
+  (function () {
+    var btn = document.querySelector(".menu-btn"), menu = document.getElementById("menu");
+    function set(open) { menu.classList.toggle("open", open); btn.setAttribute("aria-expanded", open); }
+    btn.addEventListener("click", function () { set(!menu.classList.contains("open")); });
+    menu.addEventListener("click", function (e) { if (e.target.tagName === "A") set(false); });
+    document.addEventListener("keydown", function (e) { if (e.key === "Escape") set(false); });
+  })();
+</script>
 </body>
 </html>
