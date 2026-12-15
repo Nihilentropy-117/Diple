@@ -132,13 +132,13 @@ struct SettingsView: View {
                 .disabled(settingUpTranscription)
             }
             if model.settings.transcription == .openAI {
-                TextField("Address, e.g. 10.0.0.5:8000", text: $model.settings.openAIAddress)
+                TextField("Address, e.g. openrouter.ai", text: $model.settings.openAIAddress)
                     .serverField()
                 SecureField("API key", text: $model.openAIKey)
                 if let url = OpenAITranscriber.endpoint(model.settings.openAIAddress) {
                     resolved(url, verb: "Sends audio to")
                 }
-                TextField("Model, e.g. whisper-1", text: $model.settings.openAIModel)
+                TextField("Model, e.g. openai/whisper-large-v3-turbo", text: $model.settings.openAIModel)
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
             }

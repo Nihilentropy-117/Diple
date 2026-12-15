@@ -32,8 +32,12 @@ public struct AppSettings: Codable, Equatable, Sendable {
     /// What turns a snip's audio into words.
     public var transcription: SnipTranscription = .localHigh
     /// An OpenAI-compatible speech-to-text server, for `SnipTranscription.openAI`. Its key lives in the keychain.
-    public var openAIAddress: String = ""
-    public var openAIModel: String = "whisper-1"
+    public var openAIAddress: String = AppSettings.defaultOpenAIAddress
+    public var openAIModel: String = AppSettings.defaultOpenAIModel
+
+    /// Where audio goes until the user names a server of their own.
+    public static let defaultOpenAIAddress = "https://openrouter.ai/api/v1"
+    public static let defaultOpenAIModel = "openai/whisper-large-v3-turbo"
 
     public init() {}
 
@@ -66,8 +70,11 @@ public struct AppSettings: Codable, Equatable, Sendable {
         cacheCapGB = try c.decodeIfPresent(Double.self, forKey: .cacheCapGB)
         theme = (try? c.decodeIfPresent(AppTheme.self, forKey: .theme)) ?? d.theme
         transcription = (try? c.decodeIfPresent(SnipTranscription.self, forKey: .transcription)) ?? d.transcription
-        openAIAddress = try c.decodeIfPresent(String.self, forKey: .openAIAddress) ?? d.openAIAddress
-        openAIModel = try c.decodeIfPresent(String.self, forKey: .openAIModel) ?? d.openAIModel
+        // Earlier builds saved an empty address and "whisper-1" before the user had typed anything.
+        let address = (try c.decodeIfPresent(String.self, forKey: .openAIAddress) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let name = (try c.decodeIfPresent(String.self, forKey: .openAIModel) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        openAIAddress = address.isEmpty ? d.openAIAddress : address
+        openAIModel = name.isEmpty || (address.isEmpty && name == "whisper-1") ? d.openAIModel : name
     }
 }
 

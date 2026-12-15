@@ -1545,7 +1545,17 @@ final class PhoneTranscriptTests: XCTestCase {
         XCTAssertEqual(AppSettings().transcription, .localHigh)
         let old = try JSONDecoder().decode(AppSettings.self, from: Data(#"{"absAddress":"a"}"#.utf8))
         XCTAssertEqual(old.transcription, .localHigh)
-        XCTAssertEqual(old.openAIModel, "whisper-1")
+        // Nobody who never typed an address is left without one: audio goes to OpenRouter.
+        XCTAssertEqual(AppSettings().openAIAddress, "https://openrouter.ai/api/v1")
+        XCTAssertEqual(old.openAIAddress, "https://openrouter.ai/api/v1")
+        XCTAssertEqual(old.openAIModel, "openai/whisper-large-v3-turbo")
+        XCTAssertEqual(OpenAITranscriber.endpoint(old.openAIAddress)?.absoluteString, "https://openrouter.ai/api/v1/audio/transcriptions")
+        let untouched = try JSONDecoder().decode(AppSettings.self, from: Data(#"{"openAIAddress":"","openAIModel":"whisper-1"}"#.utf8))
+        XCTAssertEqual(untouched.openAIAddress, "https://openrouter.ai/api/v1")
+        XCTAssertEqual(untouched.openAIModel, "openai/whisper-large-v3-turbo")
+        let own = try JSONDecoder().decode(AppSettings.self, from: Data(#"{"openAIAddress":"box:9000","openAIModel":"whisper-1"}"#.utf8))
+        XCTAssertEqual(own.openAIAddress, "box:9000")
+        XCTAssertEqual(own.openAIModel, "whisper-1")
         // A build that could leave transcription to a Diple server saved that choice; it is gone.
         let server = try JSONDecoder().decode(AppSettings.self, from: Data(#"{"transcription":"server","dipleAddress":"10.0.0.5:8787"}"#.utf8))
         XCTAssertEqual(server.transcription, .localHigh)
