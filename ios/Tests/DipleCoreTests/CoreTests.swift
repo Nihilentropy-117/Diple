@@ -550,9 +550,15 @@ final class SnipExportTests: XCTestCase {
     func snip(
         id: String = UUID().uuidString.lowercased(), title: String? = "The Book", author: String? = "Last, First",
         episode: String? = nil, start: Double? = 10, end: Double? = 25, trackStart: Double? = nil, text: String? = "A quote.",
-        note: String? = nil, created: String? = "2026-11-30T15:04:05Z", reviewed: String? = nil, edited: Bool = false
+        note: String? = nil, created: String? = "2026-11-30T15:04:05Z", reviewed: String? = nil, edited: Bool = false,
+        itemID: String? = nil, episodeID: String? = nil
     ) -> SnipSummary {
         var obj: [String: Any] = ["id": id, "status": "ready", "position_s": 20.0]
+        if let itemID {
+            var source: [String: Any] = ["abs_item_id": itemID]
+            if let episodeID { source["abs_episode_id"] = episodeID }
+            obj["source"] = source
+        }
         var media: [String: Any] = [:]
         if let title { media["title"] = title }
         if let author { media["author"] = author }
@@ -757,6 +763,315 @@ final class SnipExportTests: XCTestCase {
     func testExportNames() {
         XCTAssertEqual(SnipExport.folderName(exportedAt: exportedAt, timeZone: utc), "Diple snips 2026-12-14")
         XCTAssertEqual(SnipExport.csvFileName(exportedAt: exportedAt, timeZone: utc), "diple-snips-2026-12-14.csv")
+    }
+
+    // MARK: Sorting and filtering
+
+    /// A small collection: one show with two episodes, two books by one author, one by another.
+    func collection() -> [SnipSummary] {
+        [
+            snip(id: "e9a", title: "A Show", author: "Host", episode: "Episode 9", start: 50, end: 60, created: "2026-12-14T09:00:00Z",
+                itemID: "show", episodeID: "e9"),
+            snip(id: "e9b", title: "A Show", author: "Host", episode: "Episode 9", start: 5, end: 105, note: "hm",
+                created: "2026-12-13T09:00:00Z", itemID: "show", episodeID: "e9"),
+            snip(id: "e2", title: "A Show", author: "Host", episode: "Episode 2", start: 0, end: 20, created: "2026-10-02T09:00:00Z",
+                itemID: "show", episodeID: "e2"),
+            snip(id: "b1", title: "The Book", start: 10, end: 50, created: "2026-12-09T09:00:00Z", edited: true, itemID: "book"),
+            snip(id: "b2", title: "Another Book", start: 10, end: 300, created: "2025-03-01T09:00:00Z", itemID: "other"),
+            snip(id: "z", title: "Zed", author: "Someone Else", start: nil, end: nil, created: nil, itemID: "zed"),
+        ]
+    }
+
+    var utcCalendar: Calendar {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = utc
+        return calendar
+    }
+
+    func testSortByShowNestsEpisodesInTheirShow() {
+        let tree = SnipBrowse.tree(collection(), sort: .source)
+        XCTAssertEqual(tree.map(\.title), ["Another Book", "The Book", "A Show", "Zed"], "by title, ignoring articles")
+        let show = tree[2]
+        XCTAssertEqual(show.kind, .show)
+        XCTAssertEqual(show.subtitle, "Host")
+        XCTAssertEqual(show.itemID, "show")
+        XCTAssertEqual(show.count, 3)
+        XCTAssertTrue(show.snips.isEmpty, "a show holds episodes, not snips")
+        XCTAssertEqual(show.folders.map(\.title), ["Episode 9", "Episode 2"], "the episode snipped most recently leads")
+        XCTAssertEqual(show.folders[0].snips.map(\.id), ["e9b", "e9a"], "listening order inside an episode")
+        XCTAssertEqual(tree[1].kind, .book)
+        XCTAssertEqual(tree[1].snips.map(\.id), ["b1"])
+
+        XCTAssertEqual(SnipBrowse.find(show.folders[1].id, in: tree)?.title, "Episode 2")
+        XCTAssertNil(SnipBrowse.find("nowhere", in: tree))
+        XCTAssertEqual(Set(tree.flatMap { [$0.id] + $0.folders.map(\.id) }).count, 6, "every folder has its own id")
+    }
+
+    func testARenamedItemStaysOneFolderAndNamesakesStayApart() {
+        let renamed = SnipBrowse.tree(
+            [
+                snip(title: "Old Name", created: "2026-01-01T00:00:00Z", itemID: "x"),
+                snip(title: "New Name", created: "2026-06-01T00:00:00Z", itemID: "x"),
+            ], sort: .source)
+        XCTAssertEqual(renamed.map(\.title), ["New Name"])
+        XCTAssertEqual(renamed[0].count, 2)
+
+        let namesakes = SnipBrowse.tree([snip(title: "Poems", author: "A"), snip(title: "Poems", author: "B")], sort: .source)
+        XCTAssertEqual(namesakes.count, 2)
+        XCTAssertEqual(SnipBrowse.tree([snip(title: nil, author: nil), snip(title: "Zebra")], sort: .source).map(\.title), ["Zebra", "Untitled"])
+    }
+
+    func testSortByAuthor() {
+        let tree = SnipBrowse.tree(collection(), sort: .author)
+        XCTAssertEqual(tree.map(\.title), ["Host", "Last, First", "Someone Else"])
+        XCTAssertEqual(tree[1].folders.map(\.title), ["Another Book", "The Book"])
+        XCTAssertEqual(tree[0].folders[0].folders.map(\.title), ["Episode 9", "Episode 2"])
+        XCTAssertEqual(SnipBrowse.tree([snip(author: nil), snip(author: "Abe")], sort: .author).map(\.title), ["Abe", "Unknown author"])
+    }
+
+    func testSortByDate() throws {
+        let now = try XCTUnwrap(ISO8601DateFormatter().date(from: "2026-12-14T12:00:00Z"))
+        let newest = SnipBrowse.tree(collection(), sort: .newest, now: now, calendar: utcCalendar)
+        XCTAssertEqual(newest.map(\.title), ["Today", "Yesterday", "Earlier this week", "October 2026", "March 2025", "Undated"])
+        XCTAssertEqual(newest.flatMap(\.allSnips).map(\.id), ["e9a", "e9b", "b1", "e2", "b2", "z"])
+        XCTAssertTrue(newest.allSatisfy { $0.folders.isEmpty })
+
+        let oldest = SnipBrowse.tree(collection(), sort: .oldest, relativeDates: false, now: now, calendar: utcCalendar)
+        XCTAssertEqual(oldest.map(\.title), ["2025-03 March", "2026-10 October", "2026-12 December", "Undated"])
+        XCTAssertEqual(oldest[2].snips.map(\.id), ["b1", "e9b", "e9a"])
+    }
+
+    func testSortByLength() {
+        let longest = SnipBrowse.tree(collection(), sort: .longest)
+        XCTAssertEqual(longest.map(\.title), ["Over 2 minutes", "1 to 2 minutes", "30 to 60 seconds", "15 to 30 seconds", "Under 15 seconds", "Not cut yet"])
+        XCTAssertEqual(longest.flatMap(\.allSnips).map(\.id), ["b2", "e9b", "b1", "e2", "e9a", "z"])
+        let shortest = SnipBrowse.tree(collection(), sort: .shortest)
+        XCTAssertEqual(shortest.flatMap(\.allSnips).map(\.id), ["e9a", "e2", "b1", "e9b", "b2", "z"], "snips not cut yet go last either way")
+    }
+
+    func testFilters() throws {
+        let now = try XCTUnwrap(ISO8601DateFormatter().date(from: "2026-12-14T12:00:00Z"))
+        func ids(_ change: (inout SnipFilter) -> Void) -> [String] {
+            var filter = SnipFilter()
+            change(&filter)
+            return filter.apply(collection(), now: now, calendar: utcCalendar).map(\.id)
+        }
+        XCTAssertFalse(SnipFilter().isActive)
+        XCTAssertEqual(ids { _ in }.count, 6)
+        XCTAssertEqual(ids { $0.kind = .podcasts }, ["e9a", "e9b", "e2"])
+        XCTAssertEqual(ids { $0.kind = .books }, ["b1", "b2", "z"])
+        XCTAssertEqual(ids { $0.notedOnly = true }, ["e9b"])
+        XCTAssertEqual(ids { $0.editedOnly = true }, ["b1"])
+        XCTAssertEqual(ids { $0.period = .today }, ["e9a"])
+        XCTAssertEqual(ids { $0.period = .week }, ["e9a", "e9b", "b1"])
+        XCTAssertEqual(ids { $0.period = .month }, ["e9a", "e9b", "b1"])
+        XCTAssertEqual(ids { $0.period = .year }, ["e9a", "e9b", "e2", "b1"], "a snip with no date is in no range")
+        XCTAssertEqual(
+            ids {
+                $0.kind = .podcasts
+                $0.period = .week
+                $0.notedOnly = true
+            }, ["e9b"], "filters narrow together")
+
+        let from = try XCTUnwrap(ISO8601DateFormatter().date(from: "2026-10-02T23:00:00Z"))
+        let to = try XCTUnwrap(ISO8601DateFormatter().date(from: "2026-12-09T01:00:00Z"))
+        XCTAssertEqual(ids { $0.period = .custom(from: from, to: to) }, ["e2", "b1"], "whole days at both ends")
+        XCTAssertEqual(ids { $0.period = .custom(from: to, to: from) }, ["e2", "b1"], "ends given backwards still work")
+
+        var described = SnipFilter()
+        XCTAssertEqual(described.labels(calendar: utcCalendar), [])
+        described.kind = .podcasts
+        described.period = .custom(from: to, to: from)
+        described.notedOnly = true
+        XCTAssertEqual(described.labels(calendar: utcCalendar), ["Podcasts", "2026-10-02 to 2026-12-09", "With a note"])
+        described.period = .week
+        XCTAssertEqual(described.periodLabel(), "Past 7 days")
+
+        // A podcast snip kept from an older build has an episode title but no episode id.
+        XCTAssertTrue(snip(episode: "Ep").isPodcast)
+        XCTAssertFalse(snip().isPodcast)
+    }
+
+    func testSnipSortSettingSurvivesOldSettings() throws {
+        XCTAssertEqual(try JSONDecoder().decode(AppSettings.self, from: Data("{}".utf8)).snipSort, .newest)
+        var settings = AppSettings()
+        settings.snipSort = .source
+        let back = try JSONDecoder().decode(AppSettings.self, from: JSONEncoder().encode(settings))
+        XCTAssertEqual(back.snipSort, .source)
+    }
+
+    // MARK: Arranged exports
+
+    func testFilesKeepTheFoldersOfTheSort() {
+        let tree = SnipBrowse.tree(collection(), sort: .source)
+        let files = SnipExport.files(tree, exportedAt: exportedAt, timeZone: utc)
+        XCTAssertEqual(
+            files.map { $0.path.joined(separator: "/") },
+            ["Another Book.md", "The Book.md", "A Show/Episode 9.md", "A Show/Episode 2.md", "Zed.md"])
+        XCTAssertTrue(files[2].text.contains("title: \"A Show\"\nauthor: \"Host\"\nepisode: \"Episode 9\""))
+        XCTAssertTrue(files[2].text.contains("# Episode 9\n\n*A Show*"))
+        XCTAssertTrue(files[2].text.contains("— 0:05 · snipped 2026-12-13"), "a file about one episode does not repeat its name on each snip")
+        XCTAssertTrue(files[0].text.contains("title: \"Another Book\"\nauthor: \"Last, First\""))
+
+        let byAuthor = SnipExport.files(SnipBrowse.tree(collection(), sort: .author), clips: true, exportedAt: exportedAt, timeZone: utc)
+        XCTAssertEqual(byAuthor[0].path, ["Host", "A Show", "Episode 9.md"])
+        XCTAssertTrue(byAuthor[0].text.contains("![clip](../../clips/e9b.m4a)"), "clips sit at the top, whatever the depth")
+        XCTAssertEqual(byAuthor.last?.path, ["Someone Else", "Zed.md"])
+    }
+
+    func testFilesByDateNameWhereEachSnipCameFrom() {
+        let tree = SnipBrowse.tree(collection(), sort: .newest, relativeDates: false, calendar: utcCalendar)
+        let files = SnipExport.files(tree, clips: true, exportedAt: exportedAt, timeZone: utc)
+        XCTAssertEqual(files.map(\.path), [["2026-12 December.md"], ["2026-10 October.md"], ["2025-03 March.md"], ["Undated.md"]])
+        let december = files[0].text
+        XCTAssertTrue(december.hasPrefix("---\ntitle: \"2026-12 December\"\nsource: diple\nexported: 2026-12-14\nsnips: 3\n---\n\n# 2026-12 December\n"))
+        XCTAssertTrue(december.contains("— *A Show* · Episode 9 · 0:50 · snipped 2026-12-14"))
+        XCTAssertTrue(december.contains("— *The Book* · Last, First · 0:10 · snipped 2026-12-09"))
+        XCTAssertTrue(december.contains("![clip](clips/b1.m4a)"))
+    }
+
+    func testFileNamesInOneFolderNeverCollide() {
+        let tree = SnipBrowse.tree(
+            [
+                snip(title: "What?", author: "A"), snip(title: "What", author: "A"), snip(title: "clips", author: "A"),
+                snip(title: "S", episode: "Ep: 1"), snip(title: "S", episode: "Ep 1"),
+            ], sort: .source)
+        let paths = SnipExport.files(tree, clips: true, exportedAt: exportedAt, timeZone: utc).map { $0.path.joined(separator: "/") }
+        XCTAssertEqual(Set(paths.map { $0.lowercased() }).count, 5)
+        XCTAssertEqual(paths.sorted(), ["S/Ep 1 (2).md", "S/Ep 1.md", "What (2).md", "What.md", "clips (2).md"], "nothing takes the clips folder's name")
+    }
+
+    func testOneDocument() {
+        let tree = SnipBrowse.tree(collection(), sort: .source)
+        let md = SnipExport.document(tree, details: ["Saved", "sorted by show or book"], exportedAt: exportedAt, timeZone: utc)
+        XCTAssertTrue(
+            md.hasPrefix(
+                """
+                ---
+                title: "Diple snips"
+                source: diple
+                exported: 2026-12-14
+                snips: 6
+                ---
+
+                # Diple snips
+
+                *6 snips · Saved · sorted by show or book · exported 2026-12-14*
+
+                ## Contents
+
+                - Another Book (1)
+                - The Book (1)
+                - A Show (3)
+                  - Episode 9 (2)
+                  - Episode 2 (1)
+                - Zed (1)
+
+                ## Another Book
+
+                *Last, First*
+
+                > A quote.
+
+                — 0:10 · snipped 2025-03-01
+
+                ## The Book
+
+                *Last, First*
+
+                > A quote.
+
+                — 0:10 · snipped 2026-12-09
+
+                ## A Show
+
+                *Host*
+
+                ### Episode 9
+
+                > A quote.
+
+                — 0:05 · snipped 2026-12-13
+
+                **Note:** hm
+
+                ---
+
+                > A quote.
+
+                — 0:50 · snipped 2026-12-14
+
+                ### Episode 2
+
+                """), md)
+
+        let flat = SnipExport.document(SnipBrowse.tree([snip()], sort: .longest), exportedAt: exportedAt, timeZone: utc)
+        XCTAssertFalse(flat.contains("## Contents"), "one heading needs no table of contents")
+        XCTAssertTrue(flat.contains("*1 snip · exported 2026-12-14*"))
+        XCTAssertTrue(flat.contains("## 15 to 30 seconds\n\n> A quote.\n\n— *The Book* · Last, First · 0:10 · snipped 2026-11-30"))
+
+        let byAuthor = SnipExport.document(SnipBrowse.tree([snip()], sort: .author), exportedAt: exportedAt, timeZone: utc)
+        XCTAssertTrue(byAuthor.contains("## Last, First\n\n### The Book\n\n> A quote."), "the author is not repeated under their own heading")
+        XCTAssertEqual(SnipExport.zipFileName(exportedAt: exportedAt, timeZone: utc), "Diple snips 2026-12-14.zip")
+        XCTAssertEqual(SnipExport.documentFileName(exportedAt: exportedAt, timeZone: utc), "Diple snips 2026-12-14.md")
+    }
+
+    // MARK: ZIP
+
+    func testChecksum() {
+        XCTAssertEqual(ZipArchive.crc32(Data("123456789".utf8)), 0xCBF4_3926)
+        XCTAssertEqual(ZipArchive.crc32(Data()), 0)
+    }
+
+    /// Reads an archive back by its directory, written apart from the writer so the two can disagree.
+    func readZip(_ data: Data) throws -> [String: Data] {
+        func u16(_ at: Int) -> Int { Int(data[at]) | Int(data[at + 1]) << 8 }
+        func u32(_ at: Int) -> Int { u16(at) | u16(at + 2) << 16 }
+        let end = data.count - 22
+        XCTAssertEqual(u32(end), 0x0605_4B50, "the archive ends with its end record")
+        XCTAssertEqual(end, u32(end + 16) + u32(end + 12), "the directory runs up to the end record")
+        var files: [String: Data] = [:]
+        var at = u32(end + 16)
+        for _ in 0..<u16(end + 10) {
+            XCTAssertEqual(u32(at), 0x0201_4B50)
+            XCTAssertEqual(u16(at + 8) & 0x0800, 0x0800, "names are marked as UTF-8")
+            XCTAssertEqual(u16(at + 10), 0, "stored, not compressed")
+            let (crc, size, nameLength, local) = (u32(at + 16), u32(at + 24), u16(at + 28), u32(at + 42))
+            let name = try XCTUnwrap(String(data: data.subdata(in: at + 46..<at + 46 + nameLength), encoding: .utf8))
+            XCTAssertEqual(u32(local), 0x0403_4B50)
+            XCTAssertEqual(u32(local + 14), crc, "both headers agree")
+            let start = local + 30 + u16(local + 26) + u16(local + 28)
+            let body = data.subdata(in: start..<start + size)
+            XCTAssertEqual(Int(ZipArchive.crc32(body)), crc)
+            files[name] = body
+            at += 46 + nameLength + u16(at + 30) + u16(at + 32)
+        }
+        return files
+    }
+
+    func testZipHoldsTheFolderAsItIs() throws {
+        let work = FileManager.default.temporaryDirectory.appendingPathComponent("diple-zip-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: work) }
+        let folder = work.appendingPathComponent("Diple snips", isDirectory: true)
+        let contents: [String: Data] = [
+            "The Book.md": Data("# The Book\n".utf8),
+            "A Show/Épisode 日本.md": Data("> naïve\n".utf8),
+            "A Show/empty.md": Data(),
+            "clips/a.m4a": Data((0..<70_000).map { UInt8($0 % 251) }),
+        ]
+        for (path, body) in contents {
+            let file = folder.appendingPathComponent(path)
+            try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try body.write(to: file)
+        }
+        let archive = work.appendingPathComponent("out.zip")
+        try ZipArchive.write(folder: folder, to: archive, modified: exportedAt, timeZone: utc)
+
+        let read = try readZip(Data(contentsOf: archive))
+        XCTAssertEqual(read.count, 4)
+        for (path, body) in contents {
+            XCTAssertEqual(read["Diple snips/\(path)"], body, path)
+        }
     }
 
     func testCSVSurvivesAwkwardText() {

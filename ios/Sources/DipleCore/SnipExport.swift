@@ -1,14 +1,19 @@
 import Foundation
 
 public enum ExportFormat: String, CaseIterable, Sendable {
-    case markdown, csv
+    case zip, document, markdown, csv
 
     public var label: String {
         switch self {
-        case .markdown: return "Folder of Markdown"
+        case .zip: return "Zip of Markdown files"
+        case .document: return "One Markdown file"
+        case .markdown: return "Folder of Markdown files"
         case .csv: return "CSV file"
         }
     }
+
+    /// Whether audio clips can go along.
+    public var takesClips: Bool { self == .zip || self == .markdown }
 }
 
 /// The snips of one book or one podcast episode, in listening order.
@@ -136,7 +141,17 @@ public enum SnipExport {
             out.append("")
         }
 
-        for (i, snip) in group.snips.enumerated() {
+        out += quotes(group.snips, clipsFolder: clipsFolder, timeZone: timeZone)
+        return out.joined(separator: "\n")
+    }
+
+    /// The snips of one document or one section, a rule between them. `known` says what the
+    /// heading above already names, so each snip names only the rest of where it came from.
+    private static func quotes(_ snips: [SnipSummary], known: Known = Known(title: true, episode: true), clipsFolder: String?, timeZone: TimeZone)
+        -> [String]
+    {
+        var out: [String] = []
+        for (i, snip) in snips.enumerated() {
             if i > 0 {
                 // The blank line before the rule matters: without it Markdown reads a heading underline.
                 out.append("---")
@@ -150,9 +165,16 @@ public enum SnipExport {
             }
             out.append("")
 
-            var location = "— \(formatTime(snip.itemStartS))"
-            if let made = snip.createdAt.flatMap(parseDate) { location += " · snipped \(day(made, timeZone))" }
-            out.append(location)
+            var location: [String] = []
+            if !known.title {
+                location.append("*\(oneLine(clean(snip.media?.title) ?? SnipBrowse.untitled))*")
+                // A book is told from its namesakes by its author; a show by the episode that follows.
+                if !snip.isPodcast, !known.author, let author = clean(snip.media?.author) { location.append(oneLine(author)) }
+            }
+            if !known.episode, let episode = clean(snip.media?.episodeTitle) { location.append(oneLine(episode)) }
+            location.append(formatTime(snip.itemStartS))
+            if let made = snip.createdAt.flatMap(parseDate) { location.append("snipped \(day(made, timeZone))") }
+            out.append("— " + location.joined(separator: " · "))
             out.append("")
 
             if let note = clean(snip.note) {
@@ -164,7 +186,159 @@ public enum SnipExport {
                 out.append("")
             }
         }
+        return out
+    }
+
+    // MARK: Arranged exports
+
+    /// What the folders above a snip already say about where it came from.
+    private struct Known {
+        var title = false
+        var author = false
+        var episode = false
+        var titleText: String?
+        var authorText: String?
+
+        func inside(_ folder: SnipFolder) -> Known {
+            var k = self
+            switch folder.kind {
+            case .show, .book:
+                k.title = true
+                k.titleText = folder.title
+                if let author = folder.subtitle {
+                    k.author = true
+                    k.authorText = author
+                }
+                // A book has no episodes to name.
+                if folder.kind == .book { k.episode = true }
+            case .episode:
+                k.episode = true
+            case .author:
+                k.author = true
+                k.authorText = folder.title
+            case .heading:
+                break
+            }
+            return k
+        }
+    }
+
+    /// One file of an arranged export.
+    public struct ExportFile: Equatable, Sendable {
+        /// The folders it sits in, outermost first, then its own name.
+        public let path: [String]
+        public let text: String
+    }
+
+    public static let clipsFolderName = "clips"
+
+    /// The Markdown files of an export that keeps the arrangement on screen: a folder that holds
+    /// folders becomes a directory, and a folder that holds snips becomes one Markdown file.
+    /// With `clips`, each snip links to its audio in a `clips` directory at the top.
+    public static func files(_ tree: [SnipFolder], clips: Bool = false, exportedAt: Date, timeZone: TimeZone = .current) -> [ExportFile] {
+        var out: [ExportFile] = []
+        func walk(_ folders: [SnipFolder], _ path: [String], _ known: Known) {
+            // The clips directory sits beside the top-level names, so none of them may take its name.
+            var used: Set<String> = path.isEmpty && clips ? [clipsFolderName] : []
+            for folder in folders {
+                let base = safeFileName(folder.title)
+                var name = base
+                var n = 2
+                // Compare without case: the usual phone and desktop filesystems fold it. A file
+                // and a directory may not share a name either, once a sync service has its say.
+                while !used.insert(name.lowercased()).inserted {
+                    name = "\(base) (\(n))"
+                    n += 1
+                }
+                let inner = known.inside(folder)
+                if folder.folders.isEmpty {
+                    let up = String(repeating: "../", count: path.count)
+                    let text = leaf(folder, known: inner, clipsFolder: clips ? up + clipsFolderName : nil, exportedAt: exportedAt, timeZone: timeZone)
+                    out.append(ExportFile(path: path + [name + ".md"], text: text))
+                } else {
+                    walk(folder.folders, path + [name], inner)
+                }
+            }
+        }
+        walk(tree, [], Known())
+        return out
+    }
+
+    private static func leaf(_ folder: SnipFolder, known: Known, clipsFolder: String?, exportedAt: Date, timeZone: TimeZone) -> String {
+        if folder.kind == .book || folder.kind == .episode {
+            let group = ExportGroup(
+                title: known.titleText, author: known.authorText, episodeTitle: folder.kind == .episode ? folder.title : nil,
+                snips: folder.snips)
+            return markdown(group, clipsFolder: clipsFolder, exportedAt: exportedAt, timeZone: timeZone)
+        }
+        var out: [String] = ["---"]
+        out.append("title: \(yaml(folder.title))")
+        out.append("source: diple")
+        out.append("exported: \(day(exportedAt, timeZone))")
+        out.append("snips: \(folder.snips.count)")
+        out.append("---")
+        out.append("")
+        out.append("# \(oneLine(folder.title))")
+        out.append("")
+        out += quotes(folder.snips, known: known, clipsFolder: clipsFolder, timeZone: timeZone)
         return out.joined(separator: "\n")
+    }
+
+    /// Every snip in one Markdown document: a title, what it covers, a table of contents, then a
+    /// heading per folder in the arrangement on screen. `details` are short phrases for the line
+    /// under the title, such as the tab and the filters.
+    public static func document(
+        _ tree: [SnipFolder], title: String = "Diple snips", details: [String] = [], exportedAt: Date, timeZone: TimeZone = .current
+    ) -> String {
+        let total = tree.reduce(0) { $0 + $1.count }
+        var out: [String] = ["---"]
+        out.append("title: \(yaml(title))")
+        out.append("source: diple")
+        out.append("exported: \(day(exportedAt, timeZone))")
+        out.append("snips: \(total)")
+        out.append("---")
+        out.append("")
+        out.append("# \(oneLine(title))")
+        out.append("")
+        let summary = ["\(total) snip\(total == 1 ? "" : "s")"] + details + ["exported \(day(exportedAt, timeZone))"]
+        out.append("*\(summary.map(oneLine).joined(separator: " · "))*")
+        out.append("")
+
+        if tree.count > 1 || tree.contains(where: { !$0.folders.isEmpty }) {
+            out.append("## Contents")
+            out.append("")
+            func list(_ folders: [SnipFolder], _ depth: Int) {
+                for folder in folders {
+                    out.append("\(String(repeating: "  ", count: depth))- \(oneLine(folder.title)) (\(folder.count))")
+                    list(folder.folders, depth + 1)
+                }
+            }
+            list(tree, 0)
+            out.append("")
+        }
+
+        func section(_ folder: SnipFolder, _ depth: Int, _ known: Known) {
+            // Markdown stops at six levels; the title took the first.
+            out.append("\(String(repeating: "#", count: min(6, depth + 2))) \(oneLine(folder.title))")
+            out.append("")
+            if folder.kind == .show || folder.kind == .book, let author = folder.subtitle, author != known.authorText {
+                out.append("*\(oneLine(author))*")
+                out.append("")
+            }
+            let inner = known.inside(folder)
+            out += quotes(folder.snips, known: inner, clipsFolder: nil, timeZone: timeZone)
+            for child in folder.folders { section(child, depth + 1, inner) }
+        }
+        for folder in tree { section(folder, 0, Known()) }
+        return out.joined(separator: "\n")
+    }
+
+    public static func zipFileName(exportedAt: Date, timeZone: TimeZone = .current) -> String {
+        "\(folderName(exportedAt: exportedAt, timeZone: timeZone)).zip"
+    }
+
+    public static func documentFileName(exportedAt: Date, timeZone: TimeZone = .current) -> String {
+        "\(folderName(exportedAt: exportedAt, timeZone: timeZone)).md"
     }
 
     private static func yaml(_ value: String) -> String {
@@ -226,11 +400,19 @@ public enum SnipExport {
 
     /// Timestamps are RFC 3339, with or without fractions of a second.
     static func parseDate(_ value: String) -> Date? {
-        let plain = ISO8601DateFormatter()
-        plain.formatOptions = [.withInternetDateTime]
-        if let date = plain.date(from: value) { return date }
-        let fractional = ISO8601DateFormatter()
-        fractional.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        return fractional.date(from: value)
+        plainDate.date(from: value) ?? fractionalDate.date(from: value)
     }
+
+    // Built once: the lists parse a date for every snip. The formatters are safe to share.
+    nonisolated(unsafe) private static let plainDate: ISO8601DateFormatter = {
+        let f = ISO8601DateFormatter()
+        f.formatOptions = [.withInternetDateTime]
+        return f
+    }()
+
+    nonisolated(unsafe) private static let fractionalDate: ISO8601DateFormatter = {
+        let f = ISO8601DateFormatter()
+        f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return f
+    }()
 }

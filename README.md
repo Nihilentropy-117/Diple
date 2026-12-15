@@ -8,7 +8,7 @@ no Diple server: everything happens in the app.
 
 | Part | State |
 | --- | --- |
-| Core logic (`DipleCore`): snapping, cutting, the snip store, search, export formats, carrying over an older build's data | 78 tests pass on Linux, plus 1 live test against Audiobookshelf. |
+| Core logic (`DipleCore`): snapping, cutting, the snip store, search, export formats, carrying over an older build's data | 92 tests pass on Linux, plus 1 live test against Audiobookshelf. |
 | App (`Diple` target: SwiftUI, AVPlayer, lock-screen controls, the screens for all of the above) | Compiles on Xcode 26 in CI. |
 | Making a snip on the phone: cutting the audio out of a book, Apple's on-device recognizers, an OpenAI-compatible server | **Never run.** Needs the phone. The logic around the recognizers is covered by the unit tests. |
 | Snipping an item that is streamed, not downloaded | **Never run.** The audio is cut from Audiobookshelf over the network; whether iOS does that well for every format is not known yet. |
@@ -87,7 +87,8 @@ What it does:
 - Snips on a double press of ▶▶ (configurable), from the lock screen or the in-app button, with a confirmation chime.
 - Review screen for each snip: listen, tap sentences to trim or extend, set an edge from the playhead, transcribe 60 more seconds either way, correct the transcript by editing the quote text, add a note, then approve or discard.
 - Search on the Snips screen, across every snip: quotes, notes, titles, authors and episode titles.
-- Export from the Snips screen, as a folder of Markdown (one file per book or episode, optionally with the audio clips) or as one CSV file. It exports what the screen shows: the tab you are on and your search. **Export and delete** removes the exported snips from the phone once the save has succeeded.
+- Sort and filter on the Snips screen. Sort by show or book, author, snip date or snip length. By show, each show is a folder with a folder per episode, and each book is a folder; by author, those sit inside a folder per author; by date, snips fall under Today, Yesterday, Earlier this week and then one heading per month; by length, under bands from "Under 15 seconds" to "Over 2 minutes". Filter to audiobooks or podcasts, to a date range, to snips with a note, or to quotes edited by hand. A search lays every match out under its heading.
+- Export from the Snips screen, as a zip of Markdown files, a folder of Markdown files, one Markdown file, or one CSV file. It exports what the screen shows: the tab you are on, your search and your filters. The zip and the folder keep the folders of the current sort (by show: a folder per show with a file per episode, and a file per book; by date: a file per month), optionally with the audio clips. The single Markdown file holds every quote under a heading per folder, with a table of contents. **Export and delete** removes the exported snips from the phone once the save has succeeded.
 - Optional spoken notes: with the setting on, playback pauses after the chime and the phone listens for a note, turns it into text on the device, and resumes. It stops after two seconds of quiet, or when the snip button is pressed again.
 - Optional folders: with the setting on, sorting by author or series shows one folder per value, with a last "No author" or "No series" folder.
 - Resumes from whichever heard the item last, this phone or Audiobookshelf, and saves progress back.
