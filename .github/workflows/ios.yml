@@ -84,6 +84,16 @@ jobs:
           grep -E "^\*\* BUILD" "$RUNNER_TEMP/build.log"
           grep -q "BUILD SUCCEEDED" "$RUNNER_TEMP/build.log"
 
+      # Each run signs on a fresh Mac, so Xcode makes a new development certificate every time and
+      # the account fills up. Revoke the ones earlier runs left; their keys are gone anyway.
+      - name: Revoke certificates left by earlier runs
+        if: needs.gate.outputs.mode == 'testflight'
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
+        run: ruby ci/revoke-ci-certificates.rb || echo "::warning::Old certificates could not be revoked; signing may fail."
+
       - name: Archive and upload to TestFlight
         if: needs.gate.outputs.mode == 'testflight'
         env:
