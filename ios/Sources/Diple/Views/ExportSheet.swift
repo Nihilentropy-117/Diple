@@ -1,6 +1,6 @@
 import DipleCore
 import SwiftUI
-import UniformTypeIdentifiers
+import UIKit
 
 enum ExportMode: String, Identifiable {
     /// Export and keep every snip.
@@ -11,29 +11,19 @@ enum ExportMode: String, Identifiable {
     var id: String { rawValue }
 }
 
-extension UTType {
-    /// Markdown has no constant of its own; the system knows it by its extension.
-    static let markdownFile = UTType(filenameExtension: "md", conformingTo: .plainText) ?? .plainText
-}
-
-/// Hands a finished export, a folder or a single file in the temporary directory, to the system's
-/// save dialog.
-struct ExportedFiles: FileDocument {
-    static let readableContentTypes: [UTType] = [.folder, .commaSeparatedText, .zip, .markdownFile]
-
+/// The system share sheet for a finished export. `onDone` hears whether the export went
+/// somewhere (saved to Files, sent, copied) or the sheet was closed without choosing.
+struct ShareSheet: UIViewControllerRepresentable {
     let url: URL
+    let onDone: (_ completed: Bool, _ error: Error?) -> Void
 
-    init(url: URL) {
-        self.url = url
+    func makeUIViewController(context: Context) -> UIActivityViewController {
+        let sheet = UIActivityViewController(activityItems: [url], applicationActivities: nil)
+        sheet.completionWithItemsHandler = { _, completed, _, error in onDone(completed, error) }
+        return sheet
     }
 
-    init(configuration: ReadConfiguration) throws {
-        throw CocoaError(.fileReadUnsupportedScheme)  // exports are written, never opened
-    }
-
-    func fileWrapper(configuration: WriteConfiguration) throws -> FileWrapper {
-        try FileWrapper(url: url, options: .immediate)
-    }
+    func updateUIViewController(_ controller: UIActivityViewController, context: Context) {}
 }
 
 /// The work behind the export sheet: gather every matching snip, build the files, and, for
@@ -44,7 +34,7 @@ final class ExportJob: ObservableObject {
         case loading
         case ready
         case working(String)
-        /// The save dialog is up.
+        /// The share sheet is up.
         case saving
         case finished(String)
         case failed(String)
@@ -58,9 +48,8 @@ final class ExportJob: ObservableObject {
     /// Snips in scope that are not transcribed yet. They are neither exported nor deleted.
     @Published private(set) var leftOut = 0
 
-    private(set) var document: ExportedFiles?
-    private(set) var contentType: UTType = .folder
-    private(set) var fileName = ""
+    /// The finished export, a file or a folder in the temporary directory, for the share sheet.
+    private(set) var output: URL?
     private var workDir: URL?
 
     var isBusy: Bool {
@@ -80,7 +69,7 @@ final class ExportJob: ObservableObject {
         phase = .ready
     }
 
-    /// Write the export into a temporary folder. True when it is ready for the save dialog.
+    /// Write the export into a temporary folder. True when it is ready for the share sheet.
     /// `details` are the phrases a single document prints under its title.
     func build(_ model: AppModel, format: ExportFormat, includeClips: Bool, details: [String]) async -> Bool {
         guard !snips.isEmpty else { return false }
@@ -97,18 +86,14 @@ final class ExportJob: ObservableObject {
                 let name = SnipExport.csvFileName(exportedAt: now)
                 let file = root.appendingPathComponent(name)
                 try Data(SnipExport.csv(snips).utf8).write(to: file, options: .atomic)
-                document = ExportedFiles(url: file)
-                contentType = .commaSeparatedText
-                fileName = String(name.dropLast(4))  // the dialog adds ".csv" back
+                output = file
 
             case .document:
                 try files.createDirectory(at: root, withIntermediateDirectories: true)
                 let name = SnipExport.documentFileName(exportedAt: now)
                 let file = root.appendingPathComponent(name)
                 try Data(SnipExport.document(tree, details: details, exportedAt: now).utf8).write(to: file, options: .atomic)
-                document = ExportedFiles(url: file)
-                contentType = .markdownFile
-                fileName = String(name.dropLast(3))  // the dialog adds ".md" back
+                output = file
 
             case .markdown, .zip:
                 let name = SnipExport.folderName(exportedAt: now)
@@ -129,13 +114,10 @@ final class ExportJob: ObservableObject {
                     let archive = root.appendingPathComponent(SnipExport.zipFileName(exportedAt: now))
                     // Off the main thread: with clips there can be a lot to read.
                     try await Task.detached { try ZipArchive.write(folder: folder, to: archive, modified: now) }.value
-                    document = ExportedFiles(url: archive)
-                    contentType = .zip
+                    output = archive
                 } else {
-                    document = ExportedFiles(url: folder)
-                    contentType = .folder
+                    output = folder
                 }
-                fileName = name
             }
             phase = .saving
             return true
@@ -155,22 +137,24 @@ final class ExportJob: ObservableObject {
         }
     }
 
-    /// The save dialog was dismissed without saving.
+    /// The share sheet was closed without sending the export anywhere.
     func cancelled() {
         guard phase == .saving else { return }
         cleanUp()
         phase = .ready
     }
 
-    /// The save dialog finished. Deleting happens only here, after a successful save.
-    func saved(_ result: Result<URL, Error>, mode: ExportMode, model: AppModel) async {
+    /// The share sheet finished. Deleting happens only here, after the export has gone
+    /// somewhere. The files stay until the export sheet closes, in case the receiver is still reading.
+    func shared(completed: Bool, error: Error?, mode: ExportMode, model: AppModel) async {
         guard phase == .saving else { return }
-        cleanUp()
         let count = "\(snips.count) snip\(snips.count == 1 ? "" : "s")"
-        switch result {
-        case .failure(let error):
-            phase = .failed("The export wasn't saved, so nothing was deleted. \(error.localizedDescription)")
-        case .success:
+        if let error {
+            cleanUp()
+            phase = .failed("The export wasn't shared, so nothing was deleted. \(error.localizedDescription)")
+        } else if !completed {
+            cancelled()
+        } else {
             guard mode == .delete else {
                 phase = .finished("Exported \(count).")
                 return
@@ -191,7 +175,7 @@ final class ExportJob: ObservableObject {
     func cleanUp() {
         if let workDir { try? FileManager.default.removeItem(at: workDir) }
         workDir = nil
-        document = nil
+        output = nil
     }
 }
 
@@ -212,7 +196,7 @@ struct ExportSheet: View {
     @StateObject private var job = ExportJob()
     @State private var format: ExportFormat = .zip
     @State private var includeClips = false
-    @State private var showExporter = false
+    @State private var showShare = false
 
     /// The tab, the search, the filters and the sort, each in a few words.
     private var details: [String] {
@@ -275,18 +259,26 @@ struct ExportSheet: View {
         }
         .interactiveDismissDisabled(job.isBusy)
         .task { await job.load(model, saved: saved, query: query, filter: filter, sort: sort) }
-        .fileExporter(
-            isPresented: $showExporter,
-            document: job.document,
-            contentTypes: [job.contentType],
-            defaultFilename: job.fileName,
-            onCompletion: { result in
-                Task { await job.saved(result, mode: mode, model: model) }
-            },
-            onCancellation: {
-                job.cancelled()
+        .sheet(
+            isPresented: $showShare,
+            onDismiss: {
+                // Closing the share sheet normally reports back by itself. This covers the case where it does not.
+                Task {
+                    try? await Task.sleep(nanoseconds: 700_000_000)
+                    job.cancelled()
+                }
             }
-        )
+        ) {
+            if let url = job.output {
+                ShareSheet(url: url) { completed, error in
+                    Task { @MainActor in
+                        showShare = false
+                        await job.shared(completed: completed, error: error, mode: mode, model: model)
+                    }
+                }
+                .presentationDetents([.medium, .large])
+            }
+        }
         .onDisappear { job.cleanUp() }
     }
 
@@ -324,7 +316,7 @@ struct ExportSheet: View {
         if mode == .delete && !isFinished {
             Section {
                 Label(
-                    "After the export is saved, these snips and their audio are deleted from this phone. The export is then the only copy. This can't be undone.",
+                    "After the export has been shared or saved, these snips and their audio are deleted from this phone. The export is then the only copy, so send it somewhere that keeps it. This can't be undone.",
                     systemImage: "exclamationmark.triangle"
                 )
                 .foregroundStyle(.red)
@@ -336,7 +328,7 @@ struct ExportSheet: View {
             case .working(let message):
                 Label(message, systemImage: "hourglass").foregroundStyle(.secondary)
             case .saving:
-                Label("Choose where to save…", systemImage: "folder").foregroundStyle(.secondary)
+                Label("Choose where to send it…", systemImage: "square.and.arrow.up").foregroundStyle(.secondary)
             case .finished(let message):
                 Label(message, systemImage: "checkmark.circle")
                 Button("Done") { close() }
@@ -359,7 +351,7 @@ struct ExportSheet: View {
         Button(mode == .delete ? "Export and delete" : "Export", role: mode == .delete ? .destructive : nil) {
             Task {
                 if await job.build(model, format: format, includeClips: format.takesClips && includeClips, details: details) {
-                    showExporter = true
+                    showShare = true
                 }
             }
         }
