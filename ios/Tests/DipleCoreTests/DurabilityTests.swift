@@ -119,24 +119,93 @@ final class SnipDurabilityTests: XCTestCase {
         XCTAssertEqual(SnipStore(directory: dir).startupProblems, [])
     }
 
-    func testAMissingListIsRebuiltFromTheSnipsOwnFiles() async throws {
+    func testAMissingListIsRebuiltWholeFromTheSnipsOwnFiles() async throws {
         let dir = tempDir()
-        _ = try await filled(dir)
+        let before = await (try await filled(dir)).summaries()
         try files.removeItem(at: dir.appendingPathComponent("list.json"))
         let store = SnipStore(directory: dir)
         XCTAssertEqual(store.startupProblems.count, 1)
         let rows = await store.summaries()
-        XCTAssertEqual(rows.map(\.id), ["a"], "a snip that was never transcribed has no file of its own to come back from")
-        XCTAssertEqual(rows[0].text, "The road was empty.")
-        XCTAssertEqual(rows[0].media?.title, "The Book")
-        XCTAssertTrue(rows[0].isReady)
-        XCTAssertEqual(rows[0].createdAt, "2026-12-13T14:00:00Z")
+        XCTAssertEqual(rows, before, "every snip is back exactly as it was, the one still waiting to be transcribed included")
+        XCTAssertEqual(rows.map(\.id), ["b", "a"])
+        XCTAssertEqual(rows[0].status, "pending")
+        XCTAssertEqual(rows[1].source?.absItemID, "li_1", "it still knows its book, so its transcript can be widened")
+        XCTAssertEqual(rows[1].createdAt, "2026-12-13T14:00:00Z", "and when it was pressed")
+        XCTAssertEqual(rows[1].file?.trackStartS, 0)
+        let waiting = await store.unfinished.map(\.id)
+        XCTAssertEqual(waiting, ["b"], "the waiting snip is transcribed like any other")
         let a = await store.detail(id: "a")
         let audio = await store.audio(for: try XCTUnwrap(a))
         XCTAssertNotNil(audio, "its audio is still found")
 
         // A folder with nothing in it is a first launch, not a loss.
         XCTAssertEqual(SnipStore(directory: tempDir()).startupProblems, [])
+    }
+
+    func testAPressKeepsItsOwnFileFromTheStart() async throws {
+        let dir = tempDir()
+        let store = SnipStore(directory: dir)
+        try await store.add(pressed("p"))
+        XCTAssertTrue(files.fileExists(atPath: dir.appendingPathComponent("detail-p.json").path))
+        // A failure is recorded in that file too, so it survives the list.
+        try await store.setStatus("failed", error: "no network", id: "p")
+        try files.removeItem(at: dir.appendingPathComponent("list.json"))
+        let rows = await SnipStore(directory: dir).summaries()
+        XCTAssertEqual(rows.map(\.id), ["p"])
+        XCTAssertEqual(rows[0].error, "no network")
+        XCTAssertEqual(rows[0].positionS, 200)
+        XCTAssertEqual(rows[0].source, SnipRequest.Source(absItemID: "li_1", absEpisodeID: nil))
+
+        // The app died after the press reached its own file but before it reached the list.
+        let crashed = tempDir()
+        try files.createDirectory(at: crashed, withIntermediateDirectories: true)
+        try files.copyItem(at: dir.appendingPathComponent("detail-p.json"), to: crashed.appendingPathComponent("detail-p.json"))
+        try JSONEncoder().encode(["snips": [SnipSummary]()]).write(to: crashed.appendingPathComponent("list.json"))
+        try Data(#"{"id":"p"}"#.utf8).write(to: crashed.appendingPathComponent("saving.json"))
+        let recovered = await SnipStore(directory: crashed).summaries()
+        XCTAssertEqual(recovered.map(\.id), ["p"], "the press is not lost")
+    }
+
+    func testSnipsFromAnEarlierBuildAreGivenTheirOwnFilesOnce() async throws {
+        let dir = tempDir()
+        try files.createDirectory(at: dir, withIntermediateDirectories: true)
+        // As an earlier build left them: a transcribed snip whose file says nothing of where it
+        // came from, and a pressed one with no file at all.
+        var old = ready(pressed("a"))
+        old.origin = nil
+        try JSONEncoder().encode(old).write(to: dir.appendingPathComponent("detail-a.json"))
+        var row = pressed("a")
+        row.status = "ready"
+        row.text = old.text
+        try JSONEncoder().encode(["snips": [pressed("b", at: 1_797_170_500), row]]).write(to: dir.appendingPathComponent("list.json"))
+
+        let store = SnipStore(directory: dir)
+        let before = await store.summaries()
+        let written = try await store.completeSnipFiles()
+        XCTAssertEqual(written, 2)
+        let again = try await store.completeSnipFiles()
+        XCTAssertEqual(again, 0, "done once")
+        let kept = await store.detail(id: "a")
+        XCTAssertNotNil(kept?.window, "the transcript is untouched")
+
+        try files.removeItem(at: dir.appendingPathComponent("list.json"))
+        try? files.removeItem(at: dir.appendingPathComponent("list.backup.json"))
+        let rows = await SnipStore(directory: dir).summaries()
+        XCTAssertEqual(rows.map(\.id), before.map(\.id))
+        XCTAssertEqual(rows.map(\.source), before.map(\.source))
+        XCTAssertEqual(rows.map(\.createdAt), before.map(\.createdAt))
+    }
+
+    func testADiscardedSnipDoesNotComeBackWithARebuiltList() async throws {
+        let dir = tempDir()
+        _ = try await filled(dir)
+        // This launch copies a list that still holds "b"; then "b" is discarded.
+        let store = SnipStore(directory: dir)
+        try await store.completeSnipFiles()
+        try await store.forget(id: "b")
+        try Data("{ not json".utf8).write(to: dir.appendingPathComponent("list.json"))
+        let rows = await SnipStore(directory: dir).summaries()
+        XCTAssertEqual(rows.map(\.id), ["a"])
     }
 
     func testASaveCutShortByACrashIsFinishedAtTheNextLaunch() async throws {
@@ -261,10 +330,23 @@ final class NetworkSafetyTests: XCTestCase {
     }
 
     func testServerAddresses() {
-        XCTAssertEqual(normalizeServerURL("abs.example.net/audio/?x=1#top")?.absoluteString, "http://abs.example.net/audio")
+        XCTAssertEqual(normalizeServerURL("abs.example.net/audio/?x=1#top")?.absoluteString, "https://abs.example.net/audio")
         XCTAssertEqual(normalizeServerURL("HTTPS://Abs.Example.net")?.absoluteString, "https://Abs.Example.net")
         XCTAssertEqual(normalizeServerURL("http://[fd00::1]:13378/")?.absoluteString, "http://[fd00::1]:13378")
         XCTAssertNil(normalizeServerURL("ftp://abs.example.net"), "only http and https are servers")
+
+        // With no scheme typed, an address is encrypted unless it is on the home network.
+        XCTAssertEqual(normalizeServerURL("abs.example.net")?.absoluteString, "https://abs.example.net")
+        XCTAssertEqual(normalizeServerURL("abs.example.net:13378")?.absoluteString, "https://abs.example.net:13378")
+        XCTAssertEqual(normalizeServerURL("8.8.8.8:13378")?.absoluteString, "https://8.8.8.8:13378")
+        XCTAssertEqual(normalizeServerURL("10.0.0.5:13378")?.absoluteString, "http://10.0.0.5:13378")
+        XCTAssertEqual(normalizeServerURL("nas.local:13378")?.absoluteString, "http://nas.local:13378")
+        XCTAssertEqual(normalizeServerURL("nas:13378")?.absoluteString, "http://nas:13378")
+        XCTAssertEqual(normalizeServerURL("box.tail1234.ts.net")?.absoluteString, "http://box.tail1234.ts.net")
+        // A typed scheme is always respected, either way.
+        XCTAssertEqual(normalizeServerURL("http://abs.example.net")?.absoluteString, "http://abs.example.net")
+        XCTAssertEqual(normalizeServerURL("https://10.0.0.5:13378")?.absoluteString, "https://10.0.0.5:13378")
+        XCTAssertEqual(OpenAITranscriber.endpoint("api.example.com")?.absoluteString, "https://api.example.com/v1/audio/transcriptions")
         XCTAssertNil(normalizeServerURL("not a server"))
 
         let base = normalizeServerURL("https://abs.example.net/audio?token=pasted")!
@@ -275,7 +357,11 @@ final class NetworkSafetyTests: XCTestCase {
     }
 
     func testPlainHTTPIsFlaggedOnlyBeyondTheHomeNetwork() {
-        func open(_ address: String) -> Bool { sendsTokenUnprotected(normalizeServerURL(address)!) }
+        // Typed with http:// where there is no scheme, as someone whose server has no certificate would.
+        func open(_ address: String) -> Bool {
+            sendsTokenUnprotected(normalizeServerURL(address.contains("://") ? address : "http://" + address)!)
+        }
+        XCTAssertFalse(sendsTokenUnprotected(normalizeServerURL("abs.example.net")!), "left to the default, nothing leaves home unencrypted")
         for home in [
             "10.0.0.5:13378", "192.168.1.20", "172.20.1.1", "127.0.0.1:80", "localhost:13378", "nas.local", "nas", "100.101.102.103",
             "box.tail1234.ts.net", "http://[fd00::1]:13378", "http://[::1]", "media.lan",

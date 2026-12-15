@@ -101,6 +101,7 @@ struct SnipsView: View {
         }
         .themedScreen()
         .navigationTitle("Snips")
+        .navigationBarTitleDisplayMode(.inline)
         .navigationDestination(for: SnipFolderRoute.self) { route in
             SnipFolderView(route: route, browser: browser)
         }

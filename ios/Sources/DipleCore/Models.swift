@@ -694,6 +694,34 @@ public struct SnipDetail: Codable, Identifiable, Equatable, Sendable {
         }
     }
 
+    /// Where and when the snip was made: the part of its list row that nothing else records.
+    /// Kept with the snip itself so the row can be rebuilt whole if the list is ever lost.
+    public struct Origin: Codable, Equatable, Sendable {
+        public var source: SnipRequest.Source?
+        /// The press, on the item's timeline.
+        public var positionS: Double
+        public var createdAt: String?
+        /// Where the snip's audio file starts on the item's timeline.
+        public var trackStartS: Double?
+        public var captureS: Double?
+
+        enum CodingKeys: String, CodingKey {
+            case source
+            case positionS = "position_s"
+            case createdAt = "created_at"
+            case trackStartS = "track_start_s"
+            case captureS = "capture_s"
+        }
+
+        public init(row: SnipSummary) {
+            source = row.source
+            positionS = row.positionS
+            createdAt = row.createdAt
+            trackStartS = row.file?.trackStartS
+            captureS = row.captureS
+        }
+    }
+
     public let id: String
     public var status: String
     public var error: String?
@@ -707,9 +735,11 @@ public struct SnipDetail: Codable, Identifiable, Equatable, Sendable {
     public var reviewedAt: String?
     public var textEdited: Bool?
     public var updatedAt: String?
+    /// Filled in by the store whenever the snip is saved. nil in files from before it was kept.
+    public var origin: Origin?
 
     enum CodingKeys: String, CodingKey {
-        case id, status, error, text, note, media, window, file
+        case id, status, error, text, note, media, window, file, origin
         case startS = "start_s"
         case endS = "end_s"
         case reviewedAt = "reviewed_at"
@@ -732,6 +762,7 @@ public struct SnipDetail: Codable, Identifiable, Equatable, Sendable {
         reviewedAt = row.reviewedAt
         textEdited = row.textEdited
         updatedAt = row.updatedAt
+        origin = Origin(row: row)
     }
 
     public var isReady: Bool { status == "ready" }

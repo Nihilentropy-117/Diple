@@ -54,15 +54,19 @@ public enum APIError: Error, Equatable, LocalizedError {
 /// spaces. Paths are joined onto the result, so a query or a fragment pasted along with the
 /// address is dropped. Only http and https are servers.
 ///
-/// An address typed without a scheme is taken as http: most Audiobookshelf servers are on the
-/// home network, where there is no certificate. `sendsTokenUnprotected` says when that matters.
+/// An address typed without a scheme is encrypted: it is taken as https. The one exception is
+/// an address on the home network (`10.0.0.5:13378`, `nas.local`), where servers have no
+/// certificate and https could not connect; those are taken as http. Plain http to anywhere
+/// else happens only when `http://` is typed out.
 public func normalizeServerURL(_ raw: String) -> URL? {
     var s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !s.isEmpty else { return nil }
-    if !s.contains("://") { s = "http://" + s }
-    guard var parts = URLComponents(string: s), let scheme = parts.scheme?.lowercased(), scheme == "http" || scheme == "https",
+    let bare = !s.contains("://")
+    if bare { s = "https://" + s }
+    guard var parts = URLComponents(string: s), var scheme = parts.scheme?.lowercased(), scheme == "http" || scheme == "https",
         let host = parts.host, !host.isEmpty
     else { return nil }
+    if bare, isHomeNetworkHost(host) { scheme = "http" }
     parts.scheme = scheme
     parts.query = nil
     parts.fragment = nil
@@ -76,24 +80,31 @@ public func normalizeServerURL(_ raw: String) -> URL? {
 /// share: plain http to anything but this device, the home network, or a private overlay such
 /// as Tailscale. Plain http stays allowed either way; this is for warning the listener.
 public func sendsTokenUnprotected(_ url: URL) -> Bool {
-    guard url.scheme?.lowercased() == "http", let host = url.host?.lowercased() else { return false }
+    guard url.scheme?.lowercased() == "http", let host = url.host else { return false }
+    return !isHomeNetworkHost(host)
+}
+
+/// True for this device, the home network, and private overlays such as Tailscale: names with
+/// no dot, `.local` and its kin, and the private address ranges.
+public func isHomeNetworkHost(_ name: String) -> Bool {
+    let host = name.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
     if host == "localhost" || host.hasSuffix(".local") || host.hasSuffix(".lan") || host.hasSuffix(".home.arpa")
         || host.hasSuffix(".internal") || host.hasSuffix(".ts.net") || !host.contains(".") && !host.contains(":")
     {
-        return false
+        return true
     }
     let parts = host.split(separator: ".").compactMap { Int($0) }
     if parts.count == 4, host.split(separator: ".").count == 4 {
         switch (parts[0], parts[1]) {
-        case (10, _), (127, _), (192, 168), (169, 254): return false
-        case (172, 16...31): return false
-        case (100, 64...127): return false  // carrier-grade and Tailscale addresses
-        default: return true
+        case (10, _), (127, _), (192, 168), (169, 254): return true
+        case (172, 16...31): return true
+        case (100, 64...127): return true  // carrier-grade and Tailscale addresses
+        default: return false
         }
     }
-    // IPv6: loopback, link-local and unique local addresses stay on the home network.
-    if host.contains(":") { return !(host == "::1" || host.hasPrefix("fe80:") || host.hasPrefix("fc") || host.hasPrefix("fd")) }
-    return true
+    // IPv6: loopback, link-local and unique local addresses.
+    if host.contains(":") { return host == "::1" || host.hasPrefix("fe80:") || host.hasPrefix("fc") || host.hasPrefix("fd") }
+    return false
 }
 
 /// Lets a Swift task that is cancelled stop the request made for it.

@@ -73,6 +73,7 @@ struct MediaListView: View {
         }
         .themedScreen()
         .navigationTitle(podcasts ? "Podcasts" : "Audiobooks")
+        .navigationBarTitleDisplayMode(.inline)
         .navigationDestination(for: String.self) { ItemView(itemID: $0) }
         .navigationDestination(for: FolderRoute.self) { route in
             // Looked up fresh so the folder follows library refreshes and the downloaded-only filter.

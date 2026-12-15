@@ -29,15 +29,24 @@ struct SettingsView: View {
         }
         .themedScreen()
         .navigationTitle("Settings")
+        .navigationBarTitleDisplayMode(.inline)
     }
 
-    /// Plain http is allowed, for servers at home. Beyond the home network it needs saying.
-    private var unprotectedWarning: some View {
-        Label(
-            "This address is not encrypted. The API key and everything sent with it can be read on the networks in between. Use an https:// address if the server has one.",
-            systemImage: "lock.open"
-        )
-        .font(.footnote).foregroundStyle(.orange)
+    /// The address as the app will use it, so the scheme it chose is never a guess. Plain http
+    /// is allowed, for servers at home; beyond the home network it needs saying.
+    @ViewBuilder
+    private func resolved(_ url: URL) -> some View {
+        Text("Connects to \(url.absoluteString)").font(.footnote).foregroundStyle(.secondary)
+        if sendsTokenUnprotected(url) {
+            Label(
+                "This address is not encrypted. The API key and everything sent with it can be read on the networks in between. Use an https:// address if the server has one.",
+                systemImage: "lock.open"
+            )
+            .font(.footnote).foregroundStyle(.orange)
+        } else if url.scheme == "http" {
+            Text("Not encrypted, which is usual on a home network. Type https:// in front if the server has a certificate.")
+                .font(.footnote).foregroundStyle(.secondary)
+        }
     }
 
     @ViewBuilder
@@ -52,8 +61,8 @@ struct SettingsView: View {
             TextField("Address, e.g. 10.0.0.5:13378", text: $model.settings.absAddress)
                 .serverField()
             SecureField("API key", text: $model.absToken)
-            if let url = model.settings.absURL, sendsTokenUnprotected(url) {
-                unprotectedWarning
+            if let url = model.settings.absURL {
+                resolved(url)
             }
             if let absStatus {
                 Text(absStatus).font(.footnote).foregroundStyle(.secondary)
@@ -126,8 +135,8 @@ struct SettingsView: View {
                 TextField("Address, e.g. 10.0.0.5:8000", text: $model.settings.openAIAddress)
                     .serverField()
                 SecureField("API key", text: $model.openAIKey)
-                if let url = normalizeServerURL(model.settings.openAIAddress), sendsTokenUnprotected(url) {
-                    unprotectedWarning
+                if let url = normalizeServerURL(model.settings.openAIAddress) {
+                    resolved(url)
                 }
                 TextField("Model, e.g. whisper-1", text: $model.settings.openAIModel)
                     .textInputAutocapitalization(.never)

@@ -8,7 +8,7 @@ no Diple server: everything happens in the app.
 
 | Part | State |
 | --- | --- |
-| Core logic (`DipleCore`): snapping, cutting, the snip store, search, export formats, carrying over an older build's data | 102 tests pass on Linux, plus 1 live test against Audiobookshelf. |
+| Core logic (`DipleCore`): snapping, cutting, the snip store, search, export formats, carrying over an older build's data | 105 tests pass on Linux, plus 1 live test against Audiobookshelf. |
 | App (`Diple` target: SwiftUI, AVPlayer, lock-screen controls, the screens for all of the above) | Compiles on Xcode 26 in CI. |
 | Making a snip on the phone: cutting the audio out of a book, Apple's on-device recognizers, an OpenAI-compatible server | **Never run.** Needs the phone. The logic around the recognizers is covered by the unit tests. |
 | Snipping an item that is streamed, not downloaded | **Never run.** The audio is cut from Audiobookshelf over the network; whether iOS does that well for every format is not known yet. |
@@ -57,7 +57,7 @@ In the app's own storage on the phone, and nowhere else:
 ```
 Application Support/Snips/
   list.json                          every snip, without its transcript
-  detail-<snip id>.json              one snip with the words of its transcript window
+  detail-<snip id>.json              one snip: where and when it was made, and the words of its transcript window
   window-<snip id>-<from>-<to>.m4a   the audio of that window
   list.backup.json                   the list as it stood when the app last opened
   saving.json                        present only while one snip is being rewritten
@@ -72,7 +72,8 @@ Because of that, the store does not fail quietly:
 
 - A change is written to disk before the app shows it. If the write fails, for instance on a full phone, nothing changes and the Snips screen says what was not saved and why.
 - A snip's transcript and its row in the list are written as one change. If the app dies in between, the next launch finishes the save.
-- A list that cannot be read is renamed `list-damaged-<time>.json`, never written over. The list is rebuilt from the backup and from the snips' own files. A snip rebuilt from its own file alone keeps its quote, note, transcript and audio, but no longer knows which item it came from, so its transcript cannot be widened.
+- Every snip has a file of its own from the moment the button is pressed, and that file says which item it came from, where, and when. Snips kept by an earlier build are given one the first time this build opens.
+- A list that cannot be read is renamed `list-damaged-<time>.json`, never written over. The list is rebuilt from the snips' own files, so every snip comes back as it was, including ones still waiting to be transcribed. A snip discarded before the damage stays discarded.
 - New audio for a snip replaces the old in one step, and the old stays if that fails.
 - Files from an older build are removed only after what they held is saved here. One that cannot be read is renamed `<name>.unreadable`.
 
@@ -159,4 +160,5 @@ Do these in order the first time the app makes sound. They answer the open CarPl
 - Snips not transcribed yet are not exported.
 - Search ignores case for plain ASCII letters only: "ÉCOLE" does not find "école".
 - Spoken notes use the phone's own speech recognition, in the phone's language.
+- A server address typed without `http://` or `https://` is encrypted (https), unless it is on the home network (`10.0.0.5:13378`, `nas.local`, a Tailscale name), where servers have no certificate and it is taken as http. Plain http to anywhere else happens only when `http://` is typed out, and Settings then warns that the API key travels unencrypted. Settings shows the address as it will be used.
 - `NSAllowsArbitraryLoads` is on so plain-http home servers work.

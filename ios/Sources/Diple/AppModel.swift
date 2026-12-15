@@ -142,6 +142,12 @@ final class AppModel: ObservableObject {
 
     /// Called when the app comes to the foreground.
     func becameActive() async {
+        do {
+            let written = try await snipStore.completeSnipFiles()
+            if written > 0 { AppLog.note("snip", "\(written) snips were given a file of their own") }
+        } catch {
+            AppLog.note("snip", Self.reason(error))
+        }
         await retryUnfinishedSnips()
         await refreshLibrary()
     }

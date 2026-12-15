@@ -108,6 +108,8 @@ public actor SnipStore {
     private static func listFile(in dir: URL) -> URL { dir.appendingPathComponent("list.json") }
     private static func backupFile(in dir: URL) -> URL { dir.appendingPathComponent("list.backup.json") }
     private static func journalFile(in dir: URL) -> URL { dir.appendingPathComponent("saving.json") }
+    /// Present once every snip has a file of its own. From then on a snip without one was discarded.
+    private static func completeMarker(in dir: URL) -> URL { dir.appendingPathComponent("origins-kept") }
 
     private static func detailFile(_ id: String, in dir: URL) -> URL {
         dir.appendingPathComponent("detail-\(JSONFile.safeName(id)).json")
@@ -208,15 +210,34 @@ public actor SnipStore {
                 list.snips.append(made)
             }
         }
+        // The copy of the list is from the last launch. A snip in it with no file of its own
+        // was discarded since then, and stays discarded.
+        if FileManager.default.fileExists(atPath: completeMarker(in: dir).path) {
+            list.snips.removeAll { !FileManager.default.fileExists(atPath: detailFile($0.id, in: dir).path) }
+        }
         list.snips.sort { ($0.createdAt ?? "") > ($1.createdAt ?? "") }
     }
 
-    /// A list row for a snip known only from its transcript file. Which item it came from is
-    /// not kept there, so it can be read, edited and exported, but not widened from the book.
+    /// A list row for a snip known only from its own file. The file says where and when the
+    /// snip was made, so the row comes back whole. A file from before that was recorded gives a
+    /// snip that can be read, edited and exported, but not widened from the book.
     private static func recoveredRow(_ snip: SnipDetail, file: URL) -> SnipSummary? {
         let written = (try? file.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate
-        var row: [String: Any] = ["id": snip.id, "status": snip.status, "position_s": snip.startS ?? snip.file?.offsetS ?? 0]
-        if let made = snip.updatedAt ?? written.map(SnipRequest.timestamp) { row["created_at"] = made }
+        var row: [String: Any] = ["id": snip.id, "status": snip.status]
+        if let origin = snip.origin {
+            row["position_s"] = origin.positionS
+            if let made = origin.createdAt { row["created_at"] = made }
+            if let capture = origin.captureS { row["capture_s"] = capture }
+            if let start = origin.trackStartS { row["file"] = ["track_start_s": start] }
+            if let source = origin.source {
+                var from: [String: Any] = ["abs_item_id": source.absItemID]
+                if let episode = source.absEpisodeID { from["abs_episode_id"] = episode }
+                row["source"] = from
+            }
+        } else {
+            row["position_s"] = snip.startS ?? snip.file?.offsetS ?? 0
+            if let made = snip.updatedAt ?? written.map(SnipRequest.timestamp) { row["created_at"] = made }
+        }
         guard let data = try? JSONSerialization.data(withJSONObject: row),
             let bare = try? JSONDecoder().decode(SnipSummary.self, from: data)
         else { return nil }
@@ -230,10 +251,13 @@ public actor SnipStore {
     private static func finishInterruptedSave(in dir: URL, list: inout Saved, problems: inout [String]) {
         let journal = journalFile(in: dir)
         guard FileManager.default.fileExists(atPath: journal.path) else { return }
-        if let id = ((try? JSONFile.read(Journal.self, at: journal)) ?? nil)?.id, let snip = rawDetail(id, in: dir),
-            let i = list.snips.firstIndex(where: { $0.id == id }), row(list.snips[i], from: snip) != list.snips[i]
-        {
-            list.snips[i] = row(list.snips[i], from: snip)
+        if let id = ((try? JSONFile.read(Journal.self, at: journal)) ?? nil)?.id, let snip = rawDetail(id, in: dir) {
+            if let i = list.snips.firstIndex(where: { $0.id == id }) {
+                list.snips[i] = row(list.snips[i], from: snip)
+            } else if snip.origin != nil, let made = recoveredRow(snip, file: detailFile(id, in: dir)) {
+                // A press whose own file was written but whose row was not.
+                list.snips.insert(made, at: 0)
+            }
             do {
                 try JSONFile.write(list, to: listFile(in: dir))
             } catch {
@@ -335,8 +359,8 @@ public actor SnipStore {
         guard !saved.snips.contains(where: { $0.id == row.id }) else { return }
         var list = saved
         list.snips.insert(row, at: 0)
-        try persist(list)
-        saved = list
+        // The snip gets its own file at once, so it does not depend on the list alone.
+        try commit(SnipDetail(row: row), list: list)
     }
 
     /// Mark a snip as being worked on, or as failed with the reason.
@@ -346,18 +370,19 @@ public actor SnipStore {
         list.snips[i].status = status
         list.snips[i].error = error
         list.snips[i].updatedAt = SnipRequest.timestamp(date)
-        try persist(list)
-        saved = list
+        var snip = rawDetail(id) ?? SnipDetail(row: list.snips[i])
+        snip.status = status
+        snip.error = error
+        snip.updatedAt = list.snips[i].updatedAt
+        try commit(snip, list: list)
     }
 
-    /// Write a snip's transcript and its list row as one change: both, or neither. The journal
-    /// covers a crash in between; a write that fails puts the transcript back as it was.
-    private func commit(_ snip: SnipDetail, writingDetail: Bool, list: Saved) throws {
-        guard writingDetail else {
-            try persist(list)
-            saved = list
-            return
-        }
+    /// Write a snip's own file and its list row as one change: both, or neither. The journal
+    /// covers a crash in between; a write that fails puts the snip's file back as it was.
+    private func commit(_ snip: SnipDetail, list: Saved) throws {
+        var snip = snip
+        // Where and when the snip was made rides along, taken from the row as it will now stand.
+        if let row = list.snips.first(where: { $0.id == snip.id }) { snip.origin = SnipDetail.Origin(row: row) }
         let (file, journal) = (detailFile(snip.id), Self.journalFile(in: dir))
         let before = try? Data(contentsOf: file)
         do {
@@ -392,7 +417,7 @@ public actor SnipStore {
         var list = saved
         list.snips[i] = Self.row(list.snips[i], from: snip)
         if let trackStartS { list.snips[i].file = SnipSummary.File(trackStartS: trackStartS) }
-        try commit(snip, writingDetail: true, list: list)
+        try commit(snip, list: list)
         if let current = audioFile(snip), FileManager.default.fileExists(atPath: current.path) {
             Self.removeAudio(id: snip.id, in: dir, except: current)
         }
@@ -411,7 +436,7 @@ public actor SnipStore {
         let after = change.applied(to: before, at: date)
         var list = saved
         list.snips[i] = Self.row(list.snips[i], from: after)
-        try commit(after, writingDetail: kept != nil, list: list)
+        try commit(after, list: list)
         return after
     }
 
@@ -425,6 +450,30 @@ public actor SnipStore {
         saved = list
         try? FileManager.default.removeItem(at: detailFile(id))
         Self.removeAudio(id: id, in: dir)
+    }
+
+    /// Give every snip a file of its own that says where and when it was made. Snips kept by
+    /// an earlier build have none, or one without that. Done once; returns how many were written.
+    @discardableResult
+    public func completeSnipFiles() throws -> Int {
+        let marker = Self.completeMarker(in: dir)
+        guard !FileManager.default.fileExists(atPath: marker.path) else { return 0 }
+        var written = 0
+        do {
+            for row in saved.snips {
+                let kept = rawDetail(row.id)
+                var snip = kept ?? SnipDetail(row: row)
+                let origin = SnipDetail.Origin(row: row)
+                guard kept == nil || snip.origin != origin else { continue }
+                snip.origin = origin
+                try JSONFile.write(snip, to: detailFile(row.id))
+                written += 1
+            }
+            try Data().write(to: marker)
+        } catch {
+            throw Failure(message: "Some snips could not be given their own file yet: \(error.localizedDescription)")
+        }
+        return written
     }
 
     // MARK: Reading
