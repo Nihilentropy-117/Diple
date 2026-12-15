@@ -267,6 +267,22 @@ components:
           maximum: 600
           description: Seconds before the press the snip should cover. Server default applies if absent.
         note: { type: string }
+        window:
+          $ref: "#/components/schemas/ClientWindow"
+    ClientWindow:
+      type: object
+      description: >-
+        A transcript the client made itself. The server snaps and cuts from these words and skips its
+        own speech-to-text. Times are seconds on the audio file's timeline, not the item's.
+      required: [start_s, end_s, words]
+      properties:
+        start_s: { type: number, minimum: 0 }
+        end_s: { type: number, minimum: 0, description: "After start_s, by at most 1800 seconds" }
+        language: { type: string }
+        words:
+          type: array
+          maxItems: 20000
+          items: { $ref: "#/components/schemas/Word" }
     UpdateSnip:
       type: object
       properties:
@@ -310,6 +326,9 @@ components:
         start_s: { type: number }
         end_s: { type: number }
         language: { type: string }
+        source:
+          type: string
+          description: "`subtitles` for the file's own subtitle track, `phone` for words the client sent. Absent for the server's speech-to-text."
         words:
           type: array
           items: { $ref: "#/components/schemas/Word" }

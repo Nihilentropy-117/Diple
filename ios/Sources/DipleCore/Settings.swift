@@ -28,6 +28,11 @@ public struct AppSettings: Codable, Equatable, Sendable {
     /// Download cache limit in gigabytes. nil means no limit.
     public var cacheCapGB: Double? = nil
     public var theme: AppTheme = .system
+    /// What turns a snip's audio into words.
+    public var transcription: SnipTranscription = .server
+    /// An OpenAI-compatible speech-to-text server, for `SnipTranscription.openAI`. Its key lives in the keychain.
+    public var openAIAddress: String = ""
+    public var openAIModel: String = "whisper-1"
 
     public init() {}
 
@@ -60,7 +65,35 @@ public struct AppSettings: Codable, Equatable, Sendable {
         autoKeepCount = try c.decodeIfPresent(Int.self, forKey: .autoKeepCount) ?? d.autoKeepCount
         cacheCapGB = try c.decodeIfPresent(Double.self, forKey: .cacheCapGB)
         theme = (try? c.decodeIfPresent(AppTheme.self, forKey: .theme)) ?? d.theme
+        transcription = (try? c.decodeIfPresent(SnipTranscription.self, forKey: .transcription)) ?? d.transcription
+        openAIAddress = try c.decodeIfPresent(String.self, forKey: .openAIAddress) ?? d.openAIAddress
+        openAIModel = try c.decodeIfPresent(String.self, forKey: .openAIModel) ?? d.openAIModel
     }
+}
+
+/// Who transcribes the audio around a press. Every choice but `server` does it from the phone, which
+/// then sends the words along with the snip; the Diple server still snaps and cuts the clip.
+public enum SnipTranscription: String, Codable, CaseIterable, Sendable {
+    /// Apple's long-form on-device model (iOS 26 and later).
+    case localHigh
+    /// Apple's older on-device dictation recognizer.
+    case localLow
+    /// The Diple server's own speech-to-text.
+    case server
+    /// An OpenAI-compatible endpoint the phone calls itself.
+    case openAI
+
+    public var label: String {
+        switch self {
+        case .localHigh: return "Local (high quality)"
+        case .localLow: return "Local (low quality)"
+        case .server: return "Remote (Diple server)"
+        case .openAI: return "Remote (OpenAI server)"
+        }
+    }
+
+    /// True when the phone makes the transcript, on its own or by asking another server.
+    public var isFromPhone: Bool { self != .server }
 }
 
 /// The app's look. Colors and effects for each live in the app target.

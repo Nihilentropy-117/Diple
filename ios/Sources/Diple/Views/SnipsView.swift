@@ -20,11 +20,12 @@ struct SnipsView: View {
     private var shown: [SnipSummary] { showSaved ? saved : toReview }
     private var search: String { query.trimmingCharacters(in: .whitespacesAndNewlines) }
 
-    /// Snips still on the phone have no text yet, so the search can only match their title and note.
+    /// Snips still on the phone match on their title, their note, and the quote when the phone transcribed it.
     private var shownPending: [PendingSnip] {
         guard !search.isEmpty else { return model.pending }
         return model.pending.filter {
             $0.title.localizedCaseInsensitiveContains(search) || ($0.request.note ?? "").localizedCaseInsensitiveContains(search)
+                || ($0.quote ?? "").localizedCaseInsensitiveContains(search)
         }
     }
 
@@ -104,7 +105,12 @@ struct SnipsView: View {
                     VStack(alignment: .leading, spacing: 3) {
                         Text(snip.title)
                         Text("At \(formatTime(snip.request.positionS))").font(.caption).foregroundStyle(.secondary)
-                        if snip.awaitingNote {
+                        if let quote = snip.quote, !quote.isEmpty {
+                            Text(quote).font(.callout)
+                        }
+                        if model.transcribing.contains(snip.id) {
+                            Text("Transcribing…").font(.caption).foregroundStyle(.secondary)
+                        } else if snip.awaitingNote {
                             Text("Listening for a note…").font(.caption).foregroundStyle(.secondary)
                         } else if let note = snip.request.note, !note.isEmpty {
                             Text(note).font(.caption).foregroundStyle(.secondary)

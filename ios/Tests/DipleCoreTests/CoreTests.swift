@@ -1072,3 +1072,199 @@ final class OfflineSnipTests: XCTestCase {
         XCTAssertFalse(APIError.http(status: 401, message: "").isUnreachable)
     }
 }
+
+final class PhoneTranscriptTests: XCTestCase {
+    func words(_ spec: [(String, Double)]) -> [TranscriptWord] {
+        spec.map { TranscriptWord(w: $0.0, s: $0.1, e: $0.1 + 0.4) }
+    }
+
+    /// The same sample the server's `snap` tests use.
+    var sample: [TranscriptWord] {
+        words([
+            ("It", 0.0), ("was", 0.5), ("late.", 1.0),
+            ("The", 10.0), ("road", 10.5), ("was", 11.0), ("empty.", 11.5),
+            ("She", 20.0), ("kept", 20.5), ("driving", 21.0), ("north.", 21.5),
+            ("Nobody", 30.0), ("followed.", 30.5),
+        ])
+    }
+
+    func testPressMidSentenceFinishesTheSentence() {
+        let quote = Transcript.select(sample, press: 21.2, capture: 10)
+        XCTAssertEqual(quote?.text, "The road was empty. She kept driving north.")
+        XCTAssertEqual(quote?.startS, 10.0)
+        XCTAssertEqual(quote?.endS ?? 0, 21.9, accuracy: 0.001)
+    }
+
+    func testPressInAGapEndsAtThePreviousSentence() {
+        let quote = Transcript.select(sample, press: 25, capture: 14)
+        XCTAssertEqual(quote?.text, "The road was empty. She kept driving north.")
+        XCTAssertEqual(quote?.endS ?? 0, 21.9, accuracy: 0.001)
+    }
+
+    func testUnfinishedSentenceAtTheEdgeIsDropped() {
+        let cut = words([("It", 0.0), ("was", 0.5), ("late.", 1.0), ("The", 2.0), ("road", 2.5)])
+        XCTAssertEqual(Transcript.select(cut, press: 2.7, capture: 10)?.text, "It was late.")
+    }
+
+    func testNoSpeechBeforeThePressIsNoQuote() {
+        XCTAssertNil(Transcript.select(sample, press: -5, capture: 2))
+        XCTAssertNil(Transcript.select([], press: 10, capture: 5))
+    }
+
+    func track(_ index: Int, start: Double, duration: Double) -> ABSTrack {
+        ABSTrack(index: index, startOffset: start, duration: duration, contentUrl: "/f/\(index)", mimeType: nil, ext: "mp3")
+    }
+
+    func testWindowPlanFollowsTheServerDefaults() {
+        let tracks = [track(1, start: 0, duration: 600), track(2, start: 600, duration: 300)]
+        let plan = SnipWindowPlan(position: 800, tracks: tracks, capture: nil)
+        XCTAssertEqual(plan?.trackIndex, 1)
+        XCTAssertEqual(plan?.offsetS, 200)
+        XCTAssertEqual(plan?.captureS, 45)
+        XCTAssertEqual(plan?.startS, 125)
+        XCTAssertEqual(plan?.endS, 215)
+
+        // Clamped to the file at both ends.
+        let early = SnipWindowPlan(position: 610, tracks: tracks, capture: 20)
+        XCTAssertEqual(early?.startS, 0)
+        XCTAssertEqual(early?.endS, 25)
+        let late = SnipWindowPlan(position: 895, tracks: tracks, capture: 20)
+        XCTAssertEqual(late?.endS, 300)
+        XCTAssertNil(SnipWindowPlan(position: 5, tracks: [], capture: nil))
+    }
+
+    func testWindowPutsWordsOnTheFileTimeline() throws {
+        let plan = try XCTUnwrap(SnipWindowPlan(position: 200, tracks: [track(1, start: 0, duration: 600)], capture: nil))
+        let window = plan.window(
+            words: [TranscriptWord(w: " there.", s: 1.0, e: 1.5), TranscriptWord(w: "Hello", s: 0.25, e: 0.75), TranscriptWord(w: " ", s: 2, e: 2)],
+            language: "en")
+        XCTAssertEqual(window.startS, 125)
+        XCTAssertEqual(window.endS, 215)
+        XCTAssertEqual(window.words, [TranscriptWord(w: "Hello", s: 125.25, e: 125.75), TranscriptWord(w: "there.", s: 126, e: 126.5)])
+
+        var request = SnipRequest(itemID: "li_1", episodeID: nil, position: 200)
+        request.window = window
+        let json = try XCTUnwrap(try JSONSerialization.jsonObject(with: JSONEncoder().encode(request)) as? [String: Any])
+        let sent = try XCTUnwrap(json["window"] as? [String: Any])
+        XCTAssertEqual(sent["start_s"] as? Double, 125)
+        XCTAssertEqual(sent["end_s"] as? Double, 215)
+        XCTAssertEqual(sent["language"] as? String, "en")
+        XCTAssertEqual((sent["words"] as? [[String: Any]])?.count, 2)
+        XCTAssertEqual(try JSONDecoder().decode(SnipRequest.self, from: JSONEncoder().encode(request)), request)
+    }
+
+    func testAssemblerJoinsFragmentsAndSplitsPhrases() {
+        var a = TranscriptAssembler()
+        a.add("Hello", start: 0, end: 0.4)
+        a.add(",", start: 0.4, end: 0.4)
+        a.add(" big wide", start: 0.5, end: 1.5)
+        a.add(" wor", start: 1.6, end: 1.8)
+        a.add("ld", start: 1.8, end: 2.0)
+        a.add(".", start: nil, end: nil)
+        a.breakWord()
+        a.add("Next", start: 3, end: 3.5)
+        XCTAssertEqual(a.words.map(\.w), ["Hello,", "big", "wide", "world.", "Next"])
+        XCTAssertEqual(a.words[1].s, 0.5)
+        XCTAssertEqual(a.words[1].e, 1.0)
+        XCTAssertEqual(a.words[2].e, 1.5)
+        XCTAssertEqual(a.words[3].s, 1.6)
+        XCTAssertEqual(a.words[3].e, 2.0)
+    }
+
+    func testAssemblerTreatsSeparateWordsAsSeparate() {
+        var a = TranscriptAssembler()
+        a.add("One ", start: 0, end: 0.4)
+        a.add("two", start: 0.5, end: 0.9)
+        a.add(" ", start: nil, end: nil)
+        a.add("three", start: 1, end: 1.4)
+        XCTAssertEqual(a.words.map(\.w), ["One", "two", "three"])
+    }
+
+    func testOpenAIEndpointFromATypedAddress() {
+        XCTAssertEqual(OpenAITranscriber.endpoint("10.0.0.5:8000")?.absoluteString, "http://10.0.0.5:8000/v1/audio/transcriptions")
+        XCTAssertEqual(OpenAITranscriber.endpoint(" https://api.openai.com/v1/ ")?.absoluteString, "https://api.openai.com/v1/audio/transcriptions")
+        XCTAssertEqual(
+            OpenAITranscriber.endpoint("http://box:9000/v1/audio/transcriptions")?.absoluteString, "http://box:9000/v1/audio/transcriptions")
+        XCTAssertNil(OpenAITranscriber.endpoint("  "))
+        XCTAssertNil(OpenAITranscriber(address: "", key: "k", model: "m"))
+        XCTAssertEqual(OpenAITranscriber(address: "box:9000", key: "k", model: "  ")?.model, "whisper-1")
+    }
+
+    func testOpenAIResponseParsing() throws {
+        let body = #"""
+            {"task":"transcribe","language":"en","text":"Hello there.",
+             "words":[{"word":" Hello","start":0.0,"end":0.4},{"word":"there.","start":0.5,"end":0.9},{"word":"lost","start":null,"end":1.0}]}
+            """#
+        let words = try OpenAITranscriber.parse(Data(body.utf8), model: "m")
+        XCTAssertEqual(words, [TranscriptWord(w: "Hello", s: 0, e: 0.4), TranscriptWord(w: "there.", s: 0.5, e: 0.9)])
+
+        XCTAssertEqual(try OpenAITranscriber.parse(Data(#"{"text":"","words":[]}"#.utf8), model: "m"), [])
+        XCTAssertThrowsError(try OpenAITranscriber.parse(Data(#"{"text":"Hello there."}"#.utf8), model: "m"))
+        XCTAssertThrowsError(try OpenAITranscriber.parse(Data("not json".utf8), model: "m"))
+    }
+
+    func testPunctuationIsRestoredFromText() throws {
+        // whisper-1 style: punctuated text, bare words.
+        let body = #"""
+            {"text":"Well, hello there. It's a well-known fact, isn't it? Yes.",
+             "words":[{"word":"Well","start":0.0,"end":0.2},{"word":"hello","start":0.3,"end":0.5},
+             {"word":"there","start":0.6,"end":0.8},{"word":"It's","start":1.0,"end":1.2},
+             {"word":"a","start":1.3,"end":1.4},{"word":"well","start":1.5,"end":1.6},
+             {"word":"known","start":1.7,"end":1.9},{"word":"fact","start":2.0,"end":2.2},
+             {"word":"isn't","start":2.3,"end":2.5},{"word":"it","start":2.6,"end":2.7},
+             {"word":"Yes","start":3.0,"end":3.2}]}
+            """#
+        let words = try OpenAITranscriber.parse(Data(body.utf8), model: "whisper-1")
+        XCTAssertEqual(words.map(\.w), ["Well,", "hello", "there.", "It's", "a", "well", "known", "fact,", "isn't", "it?", "Yes."])
+        XCTAssertEqual(words[2].e, 0.8)
+    }
+
+    func testMultipartBodyCarriesFieldsAndFile() {
+        let body = OpenAITranscriber.multipart(
+            fields: [("model", "whisper-1")], file: Data("AUDIO".utf8), fileName: "window.m4a", mime: "audio/mp4", boundary: "B")
+        let expected =
+            "--B\r\nContent-Disposition: form-data; name=\"model\"\r\n\r\nwhisper-1\r\n"
+            + "--B\r\nContent-Disposition: form-data; name=\"file\"; filename=\"window.m4a\"\r\nContent-Type: audio/mp4\r\n\r\nAUDIO\r\n--B--\r\n"
+        XCTAssertEqual(String(data: body, encoding: .utf8), expected)
+    }
+
+    func testTranscriptRidesOnAHeldSnipUntilReleased() async {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("diple-queue-\(UUID().uuidString).json")
+        let q = SnipQueue(file: file)
+        let held = PendingSnip(request: SnipRequest(itemID: "li_1", episodeID: nil, position: 200), title: "Book", awaitingNote: true)
+        await q.add(held)
+        let window = SnipRequest.Window(startS: 125, endS: 215, language: "en", words: [TranscriptWord(w: "Hi.", s: 190, e: 190.4)])
+        await q.setTranscript(id: held.id, window: window, quote: "Hi.")
+
+        let none = await q.flush { _ in }
+        XCTAssertEqual(none, 0, "a transcript alone does not release the snip")
+        let waiting = await q.pending
+        XCTAssertEqual(waiting.first?.quote, "Hi.")
+
+        await q.setNote(id: held.id, note: nil)
+        let sent = WindowRecorder()
+        let delivered = await q.flush { req in await sent.add(req.window) }
+        XCTAssertEqual(delivered, 1)
+        let got = await sent.values
+        XCTAssertEqual(got, [window])
+    }
+
+    func testTranscriptionSettingDefaultsAndSurvivesOldSettings() throws {
+        XCTAssertEqual(AppSettings().transcription, .server)
+        let old = try JSONDecoder().decode(AppSettings.self, from: Data(#"{"absAddress":"a"}"#.utf8))
+        XCTAssertEqual(old.transcription, .server)
+        XCTAssertEqual(old.openAIModel, "whisper-1")
+        var s = AppSettings()
+        s.transcription = .openAI
+        s.openAIAddress = "10.0.0.5:8000"
+        XCTAssertEqual(try JSONDecoder().decode(AppSettings.self, from: JSONEncoder().encode(s)), s)
+        XCTAssertEqual(SnipTranscription.allCases.map(\.label), [
+            "Local (high quality)", "Local (low quality)", "Remote (Diple server)", "Remote (OpenAI server)",
+        ])
+    }
+}
+
+actor WindowRecorder {
+    private(set) var values: [SnipRequest.Window?] = []
+    func add(_ v: SnipRequest.Window?) { values.append(v) }
+}

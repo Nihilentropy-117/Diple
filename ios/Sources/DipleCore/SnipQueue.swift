@@ -6,8 +6,11 @@ public struct PendingSnip: Codable, Equatable, Identifiable, Sendable {
     public var title: String
     public var attempts: Int
     public var lastError: String?
-    /// True while the phone is still listening for this snip's spoken note. Held snips do not upload.
+    /// True while the phone is still listening for this snip's spoken note, or still transcribing
+    /// it. Held snips do not upload.
     public var awaitingNote: Bool
+    /// The quote as the phone heard it, when the phone made the transcript. The server's cut replaces it.
+    public var quote: String?
 
     public var id: String { request.id }
 
@@ -27,6 +30,7 @@ public struct PendingSnip: Codable, Equatable, Identifiable, Sendable {
         attempts = try c.decodeIfPresent(Int.self, forKey: .attempts) ?? 0
         lastError = try c.decodeIfPresent(String.self, forKey: .lastError)
         awaitingNote = try c.decodeIfPresent(Bool.self, forKey: .awaitingNote) ?? false
+        quote = try c.decodeIfPresent(String.self, forKey: .quote)
     }
 }
 
@@ -60,6 +64,14 @@ public actor SnipQueue {
 
     public func remove(id: String) {
         items.removeAll { $0.id == id }
+        save()
+    }
+
+    /// Attach a transcript made from the phone. The snip stays held; `setNote` lets it go.
+    public func setTranscript(id: String, window: SnipRequest.Window, quote: String?) {
+        guard let i = items.firstIndex(where: { $0.id == id }) else { return }
+        items[i].request.window = window
+        items[i].quote = quote
         save()
     }
 

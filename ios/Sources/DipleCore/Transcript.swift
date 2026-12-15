@@ -45,6 +45,72 @@ public enum Transcript {
         return out
     }
 
+    /// How far a boundary may move away from the raw target to reach a sentence edge.
+    static let maxStretch = 20.0
+
+    /// Boundaries and text of a snip, before the server has cut it.
+    public struct Quote: Equatable, Sendable {
+        public let startS: Double
+        public let endS: Double
+        public let text: String
+    }
+
+    /// Pick boundaries for a snip: a port of the server's `snap::select`, so the phone can show
+    /// the quote it transcribed before the server has seen it. The server stays the authority.
+    ///
+    /// The start snaps back to the beginning of the sentence in progress at `press - capture`; the
+    /// end runs forward to finish the sentence in progress at `press`.
+    public static func select(_ words: [TranscriptWord], press: Double, capture: Double) -> Quote? {
+        guard !words.isEmpty else { return nil }
+        struct Span {
+            let start: Double
+            let end: Double
+            let first: Int
+            let last: Int
+            /// False when the sentence only ended because the transcript ran out.
+            let terminated: Bool
+        }
+        var spans: [Span] = []
+        var first = 0
+        for (i, word) in words.enumerated() {
+            let gapAfter = i + 1 < words.count && words[i + 1].s - word.e >= gapBreak
+            let punct = endsSentence(word.w)
+            if punct || gapAfter || i + 1 == words.count {
+                spans.append(Span(start: words[first].s, end: word.e, first: first, last: i, terminated: punct || gapAfter))
+                first = i + 1
+            }
+        }
+        let target = press - capture
+
+        // Start: the first sentence still running at (or beginning after) the target.
+        guard let startSpan = spans.first(where: { $0.end > target }), startSpan.start < press else { return nil }
+        let start: Double
+        if startSpan.start >= target - maxStretch {
+            start = startSpan.start
+        } else {
+            // Run-on stretch with no sentence edge nearby: start at the first word past the target.
+            start = words[startSpan.first...startSpan.last].first { $0.s >= target }?.s ?? startSpan.start
+        }
+
+        // End: finish the sentence being spoken at the press, if it finishes soon enough.
+        guard let index = spans.lastIndex(where: { $0.start <= press }) else { return nil }
+        let pressSpan = spans[index]
+        let finishesSoon = pressSpan.terminated && pressSpan.end - press <= maxStretch
+        let end: Double
+        if pressSpan.end <= press || finishesSoon {
+            end = pressSpan.end
+        } else if index > 0, spans[index - 1].end > start {
+            end = spans[index - 1].end
+        } else {
+            end = words.last { $0.e <= press && $0.e > start }?.e ?? press
+        }
+
+        guard end > start else { return nil }
+        let quote = text(words, from: start, to: end)
+        guard !quote.isEmpty else { return nil }
+        return Quote(startS: start, endS: end, text: quote)
+    }
+
     /// Text of the words whose midpoint lies inside the range: the same rule the server applies.
     public static func text(_ words: [TranscriptWord], from start: Double, to end: Double) -> String {
         words.filter {

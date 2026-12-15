@@ -8,6 +8,10 @@ struct SettingsView: View {
     @State private var dipleStatus: String?
     @State private var testing = false
     @State private var dictationStatus: String?
+    /// Why each on-phone recognizer can't be used here; nil entries can. nil until checked.
+    @State private var speech: SnipTranscriber.Availability?
+    @State private var transcriptionStatus: String?
+    @State private var settingUpTranscription = false
 
     private let captures: [Double] = [20, 30, 45, 60, 90, 120]
     private let skips: [Double] = [10, 15, 30, 45, 60]
@@ -98,6 +102,60 @@ struct SettingsView: View {
         }
 
         Section {
+            LabeledContent("Transcribe with") {
+                Menu {
+                    ForEach(SnipTranscription.allCases, id: \.self) { option in
+                        Button {
+                            choose(option)
+                        } label: {
+                            if model.settings.transcription == option {
+                                Label(option.label, systemImage: "checkmark")
+                            } else {
+                                Text(option.label)
+                            }
+                        }
+                        .disabled(unavailable(option) != nil)
+                    }
+                } label: {
+                    HStack(spacing: 4) {
+                        Text(model.settings.transcription.label)
+                        Image(systemName: "chevron.up.chevron.down").font(.caption)
+                    }
+                }
+                .disabled(settingUpTranscription)
+            }
+            if model.settings.transcription == .openAI {
+                TextField("Address, e.g. 10.0.0.5:8000", text: $model.settings.openAIAddress)
+                    .serverField()
+                SecureField("API key", text: $model.openAIKey)
+                TextField("Model, e.g. whisper-1", text: $model.settings.openAIModel)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+            }
+            if settingUpTranscription {
+                HStack(spacing: 8) {
+                    ProgressView()
+                    Text("Setting up…").font(.footnote).foregroundStyle(.secondary)
+                }
+            }
+            if let transcriptionStatus {
+                Text(transcriptionStatus).font(.footnote).foregroundStyle(.orange)
+            }
+            ForEach(SnipTranscription.allCases, id: \.self) { option in
+                if let reason = unavailable(option) {
+                    Text("\(option.label): \(reason)").font(.footnote).foregroundStyle(.secondary)
+                }
+            }
+        } header: {
+            Text("Transcription")
+        } footer: {
+            Text(
+                "Every choice but the Diple server makes the words from this phone, for downloaded books and episodes only, and the Diple server then cuts the clip without transcribing. Anything streamed, and anything the phone fails on, is transcribed by the Diple server. The OpenAI choice sends the audio around each snip to any OpenAI-compatible speech-to-text server; a bare address gets /v1/audio/transcriptions added."
+            )
+        }
+        .task { speech = await SnipTranscriber.availability() }
+
+        Section {
             Toggle("Ask for a note after each snip", isOn: dictateNote)
             if let dictationStatus {
                 Text(dictationStatus).font(.footnote).foregroundStyle(.orange)
@@ -164,6 +222,44 @@ struct SettingsView: View {
                     }
                 }
             })
+    }
+
+    /// Why a transcription choice is greyed out, or nil when it can be picked.
+    private func unavailable(_ option: SnipTranscription) -> String? {
+        switch option {
+        case .localHigh: return speech.map(\.high) ?? "checking…"
+        case .localLow: return speech.map(\.low) ?? "checking…"
+        case .server: return model.settings.dipleURL == nil ? "enter a Diple server address above." : nil
+        case .openAI: return nil
+        }
+    }
+
+    /// The on-phone choices ask for speech recognition, and fetch the model, here, so neither
+    /// happens in the middle of a drive. A choice that cannot be set up is not kept.
+    private func choose(_ option: SnipTranscription) {
+        transcriptionStatus = nil
+        guard option == .localHigh || option == .localLow else {
+            model.settings.transcription = option
+            return
+        }
+        settingUpTranscription = true
+        Task {
+            defer { settingUpTranscription = false }
+            guard await SnipTranscriber.requestPermission() else {
+                transcriptionStatus = "Allow Speech Recognition for Diple in the Settings app, then pick this again."
+                return
+            }
+            if option == .localHigh, #available(iOS 26.0, *) {
+                do {
+                    try await SnipTranscriber.installModel()
+                } catch {
+                    let reason = (error as? SnipTranscriber.Failure)?.message ?? error.localizedDescription
+                    transcriptionStatus = "The speech model couldn't be downloaded: \(reason)"
+                    return
+                }
+            }
+            model.settings.transcription = option
+        }
     }
 
     private func test() async {
