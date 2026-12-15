@@ -16,6 +16,8 @@ public struct AppSettings: Codable, Equatable, Sendable {
     public var bookSort: BookSort = .title
     public var podcastSort: PodcastSort = .title
     public var episodeSort: EpisodeSort = .newest
+    /// How the Snips screen is arranged.
+    public var snipSort: SnipSort = .newest
     public var booksDownloadedOnly: Bool = false
     public var podcastsDownloadedOnly: Bool = false
     /// Show author and series groups as folders to open, rather than as headed sections.
@@ -55,6 +57,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
         bookSort = (try? c.decodeIfPresent(BookSort.self, forKey: .bookSort)) ?? d.bookSort
         podcastSort = (try? c.decodeIfPresent(PodcastSort.self, forKey: .podcastSort)) ?? d.podcastSort
         episodeSort = (try? c.decodeIfPresent(EpisodeSort.self, forKey: .episodeSort)) ?? d.episodeSort
+        snipSort = (try? c.decodeIfPresent(SnipSort.self, forKey: .snipSort)) ?? d.snipSort
         booksDownloadedOnly = try c.decodeIfPresent(Bool.self, forKey: .booksDownloadedOnly) ?? false
         podcastsDownloadedOnly = try c.decodeIfPresent(Bool.self, forKey: .podcastsDownloadedOnly) ?? false
         groupsAsFolders = try c.decodeIfPresent(Bool.self, forKey: .groupsAsFolders) ?? false
