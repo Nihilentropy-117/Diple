@@ -186,11 +186,12 @@ struct SettingsView: View {
             Stepper(value: $model.settings.autoKeepCount, in: 1...20) {
                 Text("Auto-download keeps \(model.settings.autoKeepCount) per show")
             }
+            Toggle("Fetch whole files on cellular", isOn: $model.settings.wholeFileOnCellular)
             LabeledContent("In use", value: ByteCountFormatter.string(fromByteCount: downloads.totalBytes, countStyle: .file))
         } header: {
             Text("Downloads")
         } footer: {
-            Text("Over the limit, finished items are removed first, then the least recently played. Pinned items, whatever is playing, and anything with a snip still waiting to be transcribed are never removed.")
+            Text("Over the limit, finished items are removed first, then the least recently played. Pinned items, whatever is playing, and anything with a snip still waiting to be transcribed are never removed. A snip from an item that is not downloaded sometimes needs its whole audio file fetched; that waits for Wi-Fi unless the last switch is on.")
         }
 
         Section {

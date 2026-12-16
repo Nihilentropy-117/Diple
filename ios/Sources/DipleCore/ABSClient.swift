@@ -113,7 +113,8 @@ public struct ABSClient: Sendable {
             "isFinished": finished,
         ]
         let body = try JSONSerialization.data(withJSONObject: payload)
-        try await http.send(try http.request("PATCH", Self.progressPath(itemID, episodeID), body: body))
+        // Sent every few seconds while playing: the caller logs a failure once, not every time.
+        try await http.send(try http.request("PATCH", Self.progressPath(itemID, episodeID), body: body), log: false)
     }
 
     /// The original file, byte for byte. Never a transcode: a position must mean the same thing streamed or downloaded.
@@ -128,9 +129,9 @@ public struct ABSClient: Sendable {
         return try http.url(path)
     }
 
-    /// Cover art. The token rides in the query because image views cannot set headers.
-    public func coverURL(itemID: String, width: Int = 400) -> URL? {
-        try? http.url("/api/items/\(itemID)/cover", query: [("width", String(width)), ("token", http.token)])
+    /// Cover art. The token rides in a header, never in the address, where caches and server logs would keep it.
+    public func coverRequest(itemID: String, width: Int = 400) -> URLRequest? {
+        try? http.request("GET", "/api/items/\(itemID)/cover", query: [("width", String(width))])
     }
 
     static func progressPath(_ itemID: String, _ episodeID: String?) -> String {

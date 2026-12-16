@@ -154,7 +154,7 @@ Do these in order the first time the app makes sound. They answer the open CarPl
 - Formats iOS cannot decode (Ogg, Opus, WMA) will not play, because nothing is transcoded.
 - Streaming an MP3 without downloading it can report positions a second or two off. Download MP3 items you plan to snip.
 - Auto-download runs while the app is open and Audiobookshelf is in reach. It is not a background task yet.
-- When iOS will not cut a snip out of a file still on the server, the app fetches that whole file once to cut it on the phone. For a book in one large file that is a large fetch; download books you plan to snip.
+- When iOS will not cut a snip out of a file still on the server, the app fetches that whole file once to cut it on the phone. For a book in one large file that is a large fetch, so it waits for Wi-Fi unless "Fetch whole files on cellular" is on in Settings; download books you plan to snip.
 - Snips not transcribed yet are not exported.
 - Search ignores case for plain ASCII letters only: "ÉCOLE" does not find "école".
 - Spoken notes use the phone's own speech recognition, in the phone's language.

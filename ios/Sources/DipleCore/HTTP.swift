@@ -151,8 +151,9 @@ struct HTTP: Sendable {
 
     /// Returns the body and status for any 2xx; throws `APIError` otherwise.
     /// Cancelling the task that waits here cancels the request, and throws `CancellationError`.
+    /// `log: false` is for a request repeated every few seconds, whose caller logs a failure once.
     @discardableResult
-    func send(_ req: URLRequest) async throws -> (Data, Int) {
+    func send(_ req: URLRequest, log: Bool = true) async throws -> (Data, Int) {
         let handle = RequestHandle()
         let (data, status): (Data, Int) = try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { cont in
@@ -163,7 +164,7 @@ struct HTTP: Sendable {
                             cont.resume(throwing: CancellationError())
                             return
                         }
-                        AppLog.note("http", "\(Self.label(req)) did not get through: \(error.localizedDescription)")
+                        if log { AppLog.note("http", "\(Self.label(req)) did not get through: \(error.localizedDescription)") }
                         cont.resume(throwing: APIError.transport(error.localizedDescription))
                     } else if let http = response as? HTTPURLResponse {
                         cont.resume(returning: (data ?? Data(), http.statusCode))
@@ -182,7 +183,7 @@ struct HTTP: Sendable {
             if let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any], let e = obj["error"] as? String {
                 message = e
             }
-            AppLog.note("http", "\(Self.label(req)) answered \(status): \(message.prefix(200))")
+            if log { AppLog.note("http", "\(Self.label(req)) answered \(status): \(message.prefix(200))") }
             throw APIError.http(status: status, message: message)
         }
         return (data, status)

@@ -18,7 +18,6 @@ struct NowPlaying: Equatable {
     let title: String
     let author: String
     let duration: Double
-    let coverURL: URL?
 
     var key: String { mediaKey(itemID: itemID, episodeID: episodeID) }
 }
@@ -42,6 +41,8 @@ final class Player: ObservableObject {
     /// Asked before any snip or hardware skip press. Answering true means the press was used up,
     /// which is how a press ends a spoken note early.
     var interceptPress: (() -> Bool)?
+    /// Fetches an item's cover for the lock screen and the car display.
+    var loadCover: ((String) async -> UIImage?)?
 
     var settings = AppSettings() {
         didSet { applySettings() }
@@ -55,6 +56,8 @@ final class Player: ObservableObject {
     private var currentIndex = 0
     private var wantsToPlay = false
     private var resumeAfterInterruption = false
+    /// True once the last file has played to its end, until something moves the position.
+    private var finished = false
     private var detector = PressDetector()
     private var pendingPress: DispatchWorkItem?
     private var timeObserver: Any?
@@ -87,6 +90,7 @@ final class Player: ObservableObject {
         chapters = newChapters
         marks = ChapterMath.marks(chapters: newChapters, tracks: sorted.map(\.track))
         nowPlaying = info
+        finished = false
         position = start
         errorMessage = nil
         artwork = nil
@@ -135,6 +139,8 @@ final class Player: ObservableObject {
 
     func play() {
         guard player.currentItem != nil else { return }
+        // Heard to the end: play starts over, or the button would do nothing.
+        if finished { seek(to: 0) }
         try? AVAudioSession.sharedInstance().setActive(true)
         wantsToPlay = true
         player.defaultRate = Float(settings.playbackRate)
@@ -162,6 +168,7 @@ final class Player: ObservableObject {
         guard let info = nowPlaying else { return }
         let clamped = min(max(0, target), info.duration)
         guard let spot = TrackMath.locate(clamped, in: absTracks) else { return }
+        finished = false
         position = TrackMath.position(trackIndex: spot.index, offset: spot.offset, in: absTracks)
         if spot.index != currentIndex {
             let resume = wantsToPlay
@@ -332,6 +339,7 @@ final class Player: ObservableObject {
             play()
         } else {
             wantsToPlay = false
+            finished = true
             if let info = nowPlaying { position = info.duration }
             reportProgress()
             updateNowPlayingInfo()
@@ -408,9 +416,9 @@ final class Player: ObservableObject {
     }
 
     private func loadArtwork(for info: NowPlaying) {
-        guard let url = info.coverURL else { return }
+        guard let loadCover else { return }
         Task { [weak self] in
-            guard let (data, _) = try? await URLSession.shared.data(from: url), let image = UIImage(data: data) else { return }
+            guard let image = await loadCover(info.itemID) else { return }
             guard let self, self.nowPlaying == info else { return }
             self.artwork = Player.makeArtwork(image)
             self.updateNowPlayingInfo()
