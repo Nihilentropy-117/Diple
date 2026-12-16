@@ -6,26 +6,30 @@ struct RootView: View {
     @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
-        TabView {
+        TabView(selection: $model.tab) {
+            PlayingView()
+                .tabItem { Label("Playing", systemImage: "play.circle") }
+                .tag(AppTab.playing)
+
             NavigationStack { MediaListView(podcasts: false) }
                 .withMiniPlayer()
                 .tabItem { Label("Audiobooks", systemImage: "book") }
+                .tag(AppTab.audiobooks)
 
             NavigationStack { MediaListView(podcasts: true) }
                 .withMiniPlayer()
                 .tabItem { Label("Podcasts", systemImage: "mic") }
+                .tag(AppTab.podcasts)
 
             NavigationStack { SnipsView() }
                 .withMiniPlayer()
                 .tabItem { Label("Snips", systemImage: "bookmark") }
                 .badge(model.unfinishedSnipCount)
+                .tag(AppTab.snips)
 
             NavigationStack { SettingsView() }
                 .tabItem { Label("Settings", systemImage: "gearshape") }
-        }
-        .sheet(isPresented: $model.showPlayer) {
-            PlayerView()
-                .themed(Theme.named(model.settings.theme))
+                .tag(AppTab.settings)
         }
         .onChange(of: scenePhase) { _, phase in
             if phase == .active {
@@ -57,8 +61,8 @@ struct MiniPlayer: View {
             .padding(.vertical, 10)
             .background(theme.barStyle)
             .overlay(alignment: .top) {
-                if theme.isStyled {
-                    Rectangle().fill(theme.accent ?? .clear).frame(height: 1)
+                if let edge = theme.barEdge {
+                    Rectangle().fill(edge).frame(height: 1)
                 }
             }
         }
@@ -67,7 +71,7 @@ struct MiniPlayer: View {
     private func controls(_ info: NowPlaying) -> some View {
         HStack(spacing: 14) {
             Button {
-                model.showPlayer = true
+                model.openPlayer()
             } label: {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(info.title).font(.subheadline.weight(.semibold)).lineLimit(1)

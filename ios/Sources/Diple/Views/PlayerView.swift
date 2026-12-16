@@ -1,10 +1,10 @@
 import DipleCore
 import SwiftUI
 
+/// The play screen: cover, scrubber, transport and the snip button. Lives in the Playing tab.
 struct PlayerView: View {
     @EnvironmentObject private var model: AppModel
     @EnvironmentObject private var player: Player
-    @Environment(\.dismiss) private var dismiss
     @Environment(\.theme) private var theme
 
     @State private var scrub: Double = 0
@@ -13,22 +13,13 @@ struct PlayerView: View {
     private let rates: [Double] = [0.8, 1.0, 1.2, 1.5, 1.75, 2.0, 2.5]
 
     var body: some View {
-        NavigationStack {
-            Group {
-                if let info = player.nowPlaying {
-                    content(info)
-                } else {
-                    ContentUnavailableView("Nothing playing", systemImage: "headphones")
-                }
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .themedScreen()
-            .toolbar {
-                ToolbarItem(placement: .topBarLeading) {
-                    Button("Done") { dismiss() }
-                }
+        ScrollView {
+            if let info = player.nowPlaying {
+                content(info)
             }
         }
+        .scrollBounceBehavior(.basedOnSize)
+        .themedScreen()
     }
 
     private func content(_ info: NowPlaying) -> some View {
@@ -122,7 +113,10 @@ struct PlayerView: View {
     /// Previous and next move by chapter in a book and by episode in a podcast.
     private var transport: some View {
         let unit = model.playingEpisode ? "episode" : "chapter"
-        return HStack(spacing: 22) {
+        // Chicago's transport is a row of small square buttons; elsewhere play is one big disc.
+        let boxed = theme.id == .retro
+        let state = player.isPlaying ? "pause" : "play"
+        return HStack(spacing: boxed ? 6 : 22) {
             Button {
                 model.goPrevious()
             } label: {
@@ -134,22 +128,22 @@ struct PlayerView: View {
             Button {
                 player.skipBackward()
             } label: {
-                Image(systemName: "gobackward").font(.title)
+                Image(systemName: "gobackward").font(boxed ? Font.title2 : Font.title)
             }
             .accessibilityLabel("Back \(Int(model.settings.skipBackward)) seconds")
 
             Button {
                 player.toggle()
             } label: {
-                Image(systemName: player.isPlaying ? "pause.circle.fill" : "play.circle.fill")
-                    .font(.system(size: 68))
+                Image(systemName: boxed ? "\(state).fill" : "\(state).circle.fill")
+                    .font(boxed ? Font.title : Font.system(size: 68))
             }
             .accessibilityLabel(player.isPlaying ? "Pause" : "Play")
 
             Button {
                 player.skipForward()
             } label: {
-                Image(systemName: "goforward").font(.title)
+                Image(systemName: "goforward").font(boxed ? Font.title2 : Font.title)
             }
             .accessibilityLabel("Forward \(Int(model.settings.skipForward)) seconds")
 
@@ -161,6 +155,7 @@ struct PlayerView: View {
             .disabled(!model.canGoNext)
             .accessibilityLabel("Next \(unit)")
         }
+        .themedTransport()
     }
 
     private func rateLabel(_ rate: Double) -> String {

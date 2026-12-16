@@ -1,7 +1,7 @@
 import DipleCore
 import SwiftUI
 
-/// Colors, shapes and type for one look. Standard leaves every system default alone.
+/// Colors, shapes and type for one look. Cupertino leaves every system default alone.
 struct Theme {
     let id: AppTheme
     var scheme: ColorScheme?
@@ -14,6 +14,8 @@ struct Theme {
     /// Navigation bar, tab bar and the mini player.
     var bar: Color?
     var separator: Color?
+    /// A hairline along the top of bars drawn by hand.
+    var barEdge: Color?
     var fontDesign: Font.Design?
     var buttonFill: Color = .accentColor
     var buttonShadow: Color = .clear
@@ -25,21 +27,21 @@ struct Theme {
         case .system:
             return Theme(id: .system)
         case .cyber:
-            // Neon on near-black: cyan controls, magenta and yellow highlights, cut corners.
+            // Night City. Neon on near-black: cyan controls, magenta and yellow highlights, cut corners.
             return Theme(
                 id: .cyber, scheme: .dark,
                 accent: Color(hex: 0x00F0FF), hot: Color(hex: 0xFCEE0A),
                 background: Color(hex: 0x08070F), surface: Color(hex: 0x15122A), bar: Color(hex: 0x0D0B1A),
-                separator: Color(hex: 0x00F0FF).opacity(0.25), fontDesign: .monospaced,
+                separator: Color(hex: 0x00F0FF).opacity(0.25), barEdge: Color(hex: 0x00F0FF), fontDesign: .monospaced,
                 buttonFill: Color(hex: 0xFF2A6D), buttonShadow: Color(hex: 0x00F0FF))
         case .retro:
-            // DOS text mode: the 16-color palette, square corners, hard drop shadows.
+            // Chicago. A mid-nineties desktop: silver faces, white fields, navy selection, and
+            // every button a raised bevel that sinks when pressed.
             return Theme(
-                id: .retro, scheme: .dark,
-                accent: Color(hex: 0xFFFF55), hot: Color(hex: 0x55FFFF),
-                background: Color(hex: 0x0000AA), surface: Color(hex: 0x000078), bar: Color(hex: 0x000050),
-                separator: Color(hex: 0x5555FF), fontDesign: .monospaced,
-                buttonFill: Color(hex: 0x00AA00), buttonShadow: .black)
+                id: .retro, scheme: .light,
+                accent: Win95.navy,
+                background: Win95.silver, surface: .white, bar: Win95.silver,
+                separator: Win95.shadow, barEdge: .white)
         }
     }
 
@@ -88,6 +90,9 @@ extension View {
     /// Theme background and bars for one screen. Put it directly on the List, Form or ScrollView.
     func themedScreen() -> some View { modifier(ThemedScreen()) }
 
+    /// The row of transport buttons on the play screen.
+    func themedTransport() -> some View { modifier(ThemedTransport()) }
+
     /// The big call-to-action button, in the theme's style.
     func themedProminentButton() -> some View { modifier(ThemedProminentButton()) }
 
@@ -115,11 +120,90 @@ private struct ThemedProminentButton: ViewModifier {
     @Environment(\.theme) private var theme
 
     func body(content: Content) -> some View {
-        if theme.isStyled {
-            content.buttonStyle(SlabButtonStyle(theme: theme))
-        } else {
-            content.buttonStyle(.borderedProminent)
+        switch theme.id {
+        case .system: content.buttonStyle(.borderedProminent)
+        case .cyber: content.buttonStyle(SlabButtonStyle(theme: theme))
+        case .retro: content.buttonStyle(BevelButtonStyle())
         }
+    }
+}
+
+private struct ThemedTransport: ViewModifier {
+    @Environment(\.theme) private var theme
+
+    func body(content: Content) -> some View {
+        if theme.id == .retro {
+            content.buttonStyle(BevelButtonStyle(minWidth: 52, minHeight: 46))
+        } else {
+            content
+        }
+    }
+}
+
+/// The sixteen-color desktop's grays and its title-bar blue.
+enum Win95 {
+    static let silver = Color(hex: 0xC0C0C0)
+    static let light = Color(hex: 0xDFDFDF)
+    static let shadow = Color(hex: 0x808080)
+    static let navy = Color(hex: 0x000080)
+}
+
+/// A silver face with the two-line edge of a nineties control: lit from the top left when
+/// raised, from the bottom right when sunken.
+struct Bevel: View {
+    var raised = true
+    var face: Color = Win95.silver
+
+    var body: some View {
+        Canvas { context, size in
+            let whole = CGRect(origin: .zero, size: size)
+            context.fill(Path(whole), with: .color(face))
+            if raised {
+                Self.ring(&context, whole, topLeft: .white, bottomRight: .black)
+                Self.ring(&context, whole.insetBy(dx: 1, dy: 1), topLeft: Win95.light, bottomRight: Win95.shadow)
+            } else {
+                Self.ring(&context, whole, topLeft: Win95.shadow, bottomRight: .white)
+                Self.ring(&context, whole.insetBy(dx: 1, dy: 1), topLeft: .black, bottomRight: Win95.light)
+            }
+        }
+        .accessibilityHidden(true)
+    }
+
+    private static func ring(_ context: inout GraphicsContext, _ r: CGRect, topLeft: Color, bottomRight: Color) {
+        guard r.width > 1, r.height > 1 else { return }
+        context.fill(Path(CGRect(x: r.minX, y: r.minY, width: r.width, height: 1)), with: .color(topLeft))
+        context.fill(Path(CGRect(x: r.minX, y: r.minY, width: 1, height: r.height)), with: .color(topLeft))
+        context.fill(Path(CGRect(x: r.minX, y: r.maxY - 1, width: r.width, height: 1)), with: .color(bottomRight))
+        context.fill(Path(CGRect(x: r.maxX - 1, y: r.minY, width: 1, height: r.height)), with: .color(bottomRight))
+    }
+}
+
+/// A raised silver button with black lettering; pressing sinks it and nudges the label.
+private struct BevelButtonStyle: ButtonStyle {
+    var minWidth: CGFloat = 0
+    var minHeight: CGFloat = 0
+
+    func makeBody(configuration: Configuration) -> some View {
+        BevelButtonBody(configuration: configuration, minWidth: minWidth, minHeight: minHeight)
+    }
+}
+
+private struct BevelButtonBody: View {
+    let configuration: ButtonStyleConfiguration
+    let minWidth: CGFloat
+    let minHeight: CGFloat
+    @Environment(\.isEnabled) private var isEnabled
+
+    var body: some View {
+        let nudge: CGFloat = configuration.isPressed ? 1 : 0
+        configuration.label
+            .foregroundStyle(isEnabled ? Color.black : Win95.shadow)
+            .padding(.vertical, 8)
+            .padding(.horizontal, 12)
+            .frame(minWidth: minWidth, minHeight: minHeight)
+            .offset(x: nudge, y: nudge)
+            .background(Bevel(raised: !configuration.isPressed))
+            .contentShape(Rectangle())
     }
 }
 
@@ -215,16 +299,31 @@ private struct Glitch: ViewModifier {
     }
 }
 
-/// The block cursor of a text-mode prompt.
-struct BlinkingCursor: View {
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+/// A window's title bar, with caption buttons that are only for show.
+private struct TitleBar: View {
+    let title: String
 
     var body: some View {
-        TimelineView(.periodic(from: Date(timeIntervalSinceReferenceDate: 0), by: 0.5)) { timeline in
-            let on = reduceMotion || Int(timeline.date.timeIntervalSinceReferenceDate * 2) % 2 == 0
-            Text("\u{2588}").opacity(on ? 1 : 0)
+        HStack(spacing: 2) {
+            Text(title)
+                .font(.footnote.weight(.bold))
+                .foregroundStyle(Color.white)
+                .lineLimit(1)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            ForEach(["minus", "square", "xmark"], id: \.self) { glyph in
+                Image(systemName: glyph)
+                    .font(.system(size: 8, weight: .black))
+                    .foregroundStyle(Color.black)
+                    .frame(width: 18, height: 16)
+                    .background(Bevel())
+                    .padding(.leading, glyph == "xmark" ? 2 : 0)
+            }
+            .accessibilityHidden(true)
         }
-        .accessibilityHidden(true)
+        .padding(.vertical, 3)
+        .padding(.leading, 6)
+        .padding(.trailing, 3)
+        .background(Win95.navy)
     }
 }
 
@@ -244,13 +343,7 @@ struct ThemeStatusLine: View {
                 .glitch(active: playing)
                 .frame(maxWidth: .infinity, alignment: .leading)
         case .retro:
-            HStack(spacing: 0) {
-                Text("C:\\DIPLE>" + (playing ? "PLAY" : "PAUSE"))
-                BlinkingCursor()
-            }
-            .font(.caption.weight(.bold))
-            .foregroundStyle(theme.hot)
-            .frame(maxWidth: .infinity, alignment: .leading)
+            TitleBar(title: playing ? "Diple - [Playing]" : "Diple - [Paused]")
         }
     }
 }
@@ -273,11 +366,10 @@ struct CoverChrome: ViewModifier {
                 .overlay(shape.stroke(theme.accent ?? .clear, lineWidth: 1.5))
                 .shadow(color: theme.buttonFill.opacity(0.55), radius: 16)
         case .retro:
+            // A picture set into the window: black behind it, a sunken edge around it.
             content
-                .overlay(Scanlines())
-                .clipShape(shape)
-                .overlay(shape.stroke(Color(hex: 0xAAAAAA), lineWidth: 2))
-                .background(Color.black.offset(x: 8, y: 8))
+                .padding(2)
+                .background(Bevel(raised: false, face: .black))
         }
     }
 }

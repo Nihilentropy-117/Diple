@@ -97,15 +97,16 @@ public enum SnipTranscription: String, Codable, CaseIterable, Sendable {
     }
 }
 
-/// The app's look. Colors and effects for each live in the app target.
+/// The app's look. Colors and effects for each live in the app target. The raw values are what
+/// settings files hold; the names on screen are nods to where each look comes from.
 public enum AppTheme: String, Codable, CaseIterable, Sendable {
     case system, cyber, retro
 
     public var label: String {
         switch self {
-        case .system: return "Standard"
-        case .cyber: return "Cyber / Glitchpunk"
-        case .retro: return "Retro PC"
+        case .system: return "Cupertino"
+        case .cyber: return "Night City"
+        case .retro: return "Chicago"
         }
     }
 }

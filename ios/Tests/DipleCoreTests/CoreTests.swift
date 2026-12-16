@@ -411,6 +411,33 @@ final class LibraryTests: XCTestCase {
         XCTAssertEqual(try JSONDecoder().decode(AppSettings.self, from: unknown).theme, .system)
     }
 
+    func testPlayHistory() throws {
+        var history = PlayHistory()
+        let old = Date(timeIntervalSince1970: 1000)
+        history.record(PlayedEntry(itemID: "book", episodeID: nil, title: "Book", author: "A", duration: 600, position: 30, playedAt: old))
+        history.record(PlayedEntry(itemID: "show", episodeID: "e1", title: "Episode", author: "Show", duration: 100, position: 80))
+        XCTAssertEqual(history.entries.map(\.id), ["show_e1", "book"])
+        XCTAssertTrue(history.entries[0].isFinished)
+        XCTAssertFalse(history.entries[1].isFinished)
+        XCTAssertEqual(history.entries[1].fraction, 0.05, accuracy: 0.0001)
+
+        // Playing something again moves it to the top without a second row.
+        history.record(PlayedEntry(itemID: "book", episodeID: nil, title: "Book", author: "A", duration: 600, position: 90))
+        XCTAssertEqual(history.entries.map(\.id), ["book", "show_e1"])
+        XCTAssertEqual(history.entries[0].position, 90)
+        XCTAssertEqual(try JSONDecoder().decode(PlayHistory.self, from: JSONEncoder().encode(history)), history)
+
+        history.remove(id: "book")
+        XCTAssertEqual(history.entries.map(\.id), ["show_e1"])
+
+        for n in 0..<(PlayHistory.limit + 5) {
+            history.record(PlayedEntry(itemID: "b\(n)", episodeID: nil, title: "", author: "", duration: 0, position: 0))
+        }
+        XCTAssertEqual(history.entries.count, PlayHistory.limit)
+        XCTAssertEqual(history.entries.first?.itemID, "b\(PlayHistory.limit + 4)")
+        XCTAssertEqual(history.entries[0].fraction, 0)
+    }
+
     func testStoreRoundTrip() {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("diple-store-\(UUID().uuidString)")
         let store = LibraryStore(directory: dir)

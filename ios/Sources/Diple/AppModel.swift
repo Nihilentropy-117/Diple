@@ -3,6 +3,11 @@ import DipleCore
 import Foundation
 import Network
 
+/// The tabs along the bottom.
+enum AppTab: Hashable {
+    case playing, audiobooks, podcasts, snips, settings
+}
+
 /// App-wide state: settings, the Audiobookshelf client, the cached library, the snips, and the
 /// glue between the player and all of those.
 @MainActor
@@ -39,7 +44,13 @@ final class AppModel: ObservableObject {
     @Published private(set) var loadingLibrary = false
     /// One-line status shown briefly over the mini player.
     @Published var banner: String?
-    @Published var showPlayer = false
+    @Published var tab: AppTab = .playing
+    /// The play history, pushed over the play screen while something is loaded.
+    @Published var showingHistory = false
+    /// What this phone has played, newest first. The Playing tab shows it when nothing is loaded.
+    @Published private(set) var history = PlayHistory()
+    /// The history entry being loaded into the player right now.
+    @Published private(set) var resumingID: String?
     /// The book or show the player was loaded from; previous and next move within it.
     @Published private(set) var playingItem: ABSItemDetail?
 
@@ -65,6 +76,7 @@ final class AppModel: ObservableObject {
     private static let settingsKey = "settings"
     private static let positionsKey = "positions"
     private static let lastPlayedKey = "lastPlayed"
+    private static let historyKey = "history"
 
     init() {
         let defaults = UserDefaults.standard
@@ -84,6 +96,11 @@ final class AppModel: ObservableObject {
         library = store.loadSnapshot()
         for problem in snipStore.startupProblems { AppLog.note("snip", problem) }
         snipProblem = snipStore.startupProblems.first
+        if let saved = defaults.data(forKey: Self.historyKey).flatMap({ try? JSONDecoder().decode(PlayHistory.self, from: $0) }) {
+            history = saved
+        } else {
+            history = historyFromPositions()
+        }
 
         player.settings = settings
         let bundle = Bundle.main.infoDictionary
@@ -275,7 +292,7 @@ final class AppModel: ObservableObject {
     private func start(_ info: NowPlaying, tracks: [PlayableTrack], chapters: [ABSChapter]) async {
         if player.nowPlaying == info {
             player.play()
-            showPlayer = true
+            openPlayer()
             return
         }
         // Whichever of this phone and the server heard it last decides where to resume.
@@ -285,7 +302,90 @@ final class AppModel: ObservableObject {
         }
         let startAt = resumePosition(local: positions[info.key], server: server)
         player.load(info, tracks: tracks, chapters: chapters, startAt: startAt, autoplay: true)
-        showPlayer = true
+        if player.nowPlaying == info {
+            remember(info, position: player.position)
+        }
+        openPlayer()
+    }
+
+    /// Bring the play screen to the front.
+    func openPlayer() {
+        showingHistory = false
+        tab = .playing
+    }
+
+    // MARK: History
+
+    /// Load a history entry into the player and carry on from where it stopped.
+    func resume(_ entry: PlayedEntry) async {
+        guard resumingID == nil else { return }
+        resumingID = entry.id
+        defer { resumingID = nil }
+        guard let item = await detail(itemID: entry.itemID) else {
+            show("Audiobookshelf is out of reach and that one isn't downloaded.")
+            return
+        }
+        var episode: ABSEpisode?
+        if let episodeID = entry.episodeID {
+            guard let found = item.episodes.first(where: { $0.id == episodeID }) else {
+                show("That episode is no longer in the show.")
+                return
+            }
+            episode = found
+        }
+        await play(item: item, episode: episode)
+        // Something heard to the end starts over.
+        if entry.isFinished, player.nowPlaying?.key == entry.id {
+            player.seek(to: 0)
+        }
+    }
+
+    func forget(_ entry: PlayedEntry) {
+        history.remove(id: entry.id)
+        saveHistory()
+    }
+
+    private func saveHistory() {
+        if let data = try? JSONEncoder().encode(history) {
+            UserDefaults.standard.set(data, forKey: Self.historyKey)
+        }
+    }
+
+    /// A history for a phone that was playing things before the app kept one: every saved
+    /// position whose title can still be found in the library or the downloads.
+    private func historyFromPositions() -> PlayHistory {
+        var rebuilt = PlayHistory()
+        let items = (library?.items(podcasts: false) ?? []) + (library?.items(podcasts: true) ?? [])
+        var details: [String: ABSItemDetail?] = [:]
+        for (key, saved) in positions.sorted(by: { $0.value.savedAt < $1.value.savedAt }) {
+            if let m = downloads.manifests[key] {
+                rebuilt.record(
+                    PlayedEntry(
+                        itemID: m.itemID, episodeID: m.episodeID, title: m.title, author: m.author, duration: m.duration,
+                        position: saved.position, playedAt: saved.savedAt))
+            } else if let book = items.first(where: { $0.id == key }) {
+                rebuilt.record(
+                    PlayedEntry(
+                        itemID: key, episodeID: nil, title: book.title, author: book.author, duration: book.duration ?? 0,
+                        position: saved.position, playedAt: saved.savedAt))
+            } else if let show = items.first(where: { key.hasPrefix($0.id + "_") }) {
+                let showDetail: ABSItemDetail?
+                if let known = details[show.id] {
+                    showDetail = known
+                } else {
+                    showDetail = store.loadDetail(itemID: show.id)
+                    details[show.id] = .some(showDetail)
+                }
+                let episodeID = String(key.dropFirst(show.id.count + 1))
+                if let episode = showDetail?.episodes.first(where: { $0.id == episodeID }) {
+                    rebuilt.record(
+                        PlayedEntry(
+                            itemID: show.id, episodeID: episodeID, title: episode.title, author: show.title,
+                            duration: episode.duration ?? 0, position: saved.position, playedAt: saved.savedAt))
+                }
+            }
+        }
+        return rebuilt
     }
 
     // MARK: Previous and next
@@ -329,20 +429,30 @@ final class AppModel: ObservableObject {
     }
 
     private func progressed(_ info: NowPlaying, position: Double) {
+        remember(info, position: position)
+        if let abs {
+            Task {
+                try? await abs.saveProgress(
+                    itemID: info.itemID, episodeID: info.episodeID, currentTime: position, duration: info.duration)
+            }
+        }
+    }
+
+    /// Keep on this phone where an item stopped and that it was the last thing played.
+    private func remember(_ info: NowPlaying, position: Double) {
         positions[info.key] = LocalPosition(position: position)
         lastPlayed[info.itemID] = Date()
+        history.record(
+            PlayedEntry(
+                itemID: info.itemID, episodeID: info.episodeID, title: info.title, author: info.author, duration: info.duration,
+                position: position))
+        saveHistory()
         let defaults = UserDefaults.standard
         if let data = try? JSONEncoder().encode(positions) {
             defaults.set(data, forKey: Self.positionsKey)
         }
         if let data = try? JSONEncoder().encode(lastPlayed) {
             defaults.set(data, forKey: Self.lastPlayedKey)
-        }
-        if let abs {
-            Task {
-                try? await abs.saveProgress(
-                    itemID: info.itemID, episodeID: info.episodeID, currentTime: position, duration: info.duration)
-            }
         }
     }
 
