@@ -18,7 +18,7 @@ no Diple server: everything happens in the app.
 
 ```
 ios/       SwiftPM app for xtool: DipleCore (logic) + Diple (UI and audio)
-docs/      the project website: index.html, and remote.html on reaching Audiobookshelf away from home
+docs/      the project website: index.html, remote.html on reaching Audiobookshelf away from home, and privacy.html
 ```
 
 ## How a snip works

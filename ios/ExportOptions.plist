@@ -10,7 +10,5 @@
     <string>N4TH497C2K</string>
     <key>signingStyle</key>
     <string>automatic</string>
-    <key>testFlightInternalTestingOnly</key>
-    <true/>
 </dict>
 </plist>

@@ -50,6 +50,11 @@ enum SnipTranscriber {
         SFSpeechRecognizer.authorizationStatus() == .authorized
     }
 
+    /// True on a fresh install: iOS has not asked about speech recognition yet.
+    static var permissionNotAsked: Bool {
+        SFSpeechRecognizer.authorizationStatus() == .notDetermined
+    }
+
     /// Ask for speech recognition. Called from Settings, never while driving.
     static func requestPermission() async -> Bool {
         await withCheckedContinuation { (done: CheckedContinuation<Bool, Never>) in
@@ -244,10 +249,16 @@ enum SnipTranscriber {
 
         async let collected = collect(transcriber)
 
-        if let last = try await analyzer.analyzeSequence(from: audio) {
-            try await analyzer.finalizeAndFinish(through: last)
-        } else {
+        do {
+            if let last = try await analyzer.analyzeSequence(from: audio) {
+                try await analyzer.finalizeAndFinish(through: last)
+            } else {
+                await analyzer.cancelAndFinishNow()
+            }
+        } catch {
+            // End the analyzer, or the results never stop coming and the snip waits on them for good.
             await analyzer.cancelAndFinishNow()
+            throw error
         }
         return try await collected
     }

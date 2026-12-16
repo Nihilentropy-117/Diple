@@ -1,0 +1,76 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Privacy — Diple</title>
+<meta name="description" content="What Diple keeps on your phone, and the few things that leave it.">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div class="wrap">
+
+<nav>
+  <a class="logo" href="index.html"><span>&gt;</span> Diple</a>
+  <button class="menu-btn" aria-label="Menu" aria-expanded="false" aria-controls="menu"><span></span><span></span><span></span></button>
+  <ul id="menu">
+    <li><a href="index.html#how">How it works</a></li>
+    <li><a href="index.html#features">Features</a></li>
+    <li><a href="index.html#setup">Setup</a></li>
+    <li><a href="remote.html">Away from home</a></li>
+    <li><a class="navcta" href="https://github.com/nihilentropy-117/diple/issues/new?template=testflight.yml">Request TestFlight</a></li>
+  </ul>
+</nav>
+
+<article class="article">
+  <div class="kicker">Privacy</div>
+  <h1>What Diple keeps, and <em>what leaves the phone</em></h1>
+  <p class="lede">Diple has no server of its own, no accounts, no analytics, no ads and no tracking. Its developer receives nothing from the app. This page lists what the app stores and every place it sends anything.</p>
+
+  <h2>Kept on your iPhone</h2>
+  <ul>
+    <li>Your Audiobookshelf address, and your API keys. The keys are in the iOS keychain.</li>
+    <li>A copy of your library listing and cover art, so browsing works offline.</li>
+    <li>Where you stopped in each book and episode, and a history of what you played.</li>
+    <li>Audio you download for offline listening.</li>
+    <li>Your snips: the quote, your note, a transcript of the audio around it, and that audio.</li>
+    <li>A log of what the app did and what went wrong (Settings, Logs). It holds no keys and no transcripts.</li>
+  </ul>
+  <p>Deleting the app removes all of it, except that iOS can hold on to keychain entries (the API keys) until the phone is erased. Snips, settings and history are part of your iPhone's own backups; downloaded audio is not.</p>
+
+  <h2>Sent to your Audiobookshelf server</h2>
+  <p>The app talks to the Audiobookshelf address you enter, with the API key you enter: to list your library, fetch audio and covers, and save your listening position. That server is yours, or run by someone you chose. If you type an <code>http://</code> address, that traffic is not encrypted, and Settings says so.</p>
+
+  <h2>Sent to a speech-to-text server, only if you choose one</h2>
+  <p>By default a snip's audio is turned into words on the iPhone by Apple's on-device speech recognition, and goes nowhere. If you pick "OpenAI-compatible server" under Settings, Transcription, the audio around each snip (about 90 seconds of the book or episode, at the defaults) is sent to the address shown there, with the key you entered for it. That service's own privacy policy then applies. Until you change it, the address is OpenRouter's.</p>
+
+  <h2>Microphone and speech recognition</h2>
+  <p>The microphone is used only if you turn on "Ask for a note after each snip". Your spoken note is turned into text on the iPhone; the recording is not kept and is not sent anywhere. Speech recognition is also what turns a snip's audio into words. iOS may download a speech model from Apple to do this.</p>
+
+  <h2>What you share yourself</h2>
+  <p>Exporting snips, and sharing the log, open the iOS share sheet. The files go where you send them.</p>
+
+  <h2>TestFlight</h2>
+  <p>While the app is in beta, Apple's TestFlight shares crash reports and the feedback you submit with the developer, under Apple's terms.</p>
+
+  <h2>Questions</h2>
+  <p>Open an issue at <a href="https://github.com/nihilentropy-117/diple/issues">github.com/nihilentropy-117/diple</a>. Last updated 16 December 2026.</p>
+</article>
+
+<footer>
+  <span>Diple. Named for the <i>diple</i> (&gt;), the old scribes' mark for “this line is worth quoting.”</span>
+  <span><a href="privacy.html">Privacy</a></span>
+</footer>
+
+</div>
+<script>
+  (function () {
+    var btn = document.querySelector(".menu-btn"), menu = document.getElementById("menu");
+    function set(open) { menu.classList.toggle("open", open); btn.setAttribute("aria-expanded", open); }
+    btn.addEventListener("click", function () { set(!menu.classList.contains("open")); });
+    menu.addEventListener("click", function (e) { if (e.target.tagName === "A") set(false); });
+    document.addEventListener("keydown", function (e) { if (e.key === "Escape") set(false); });
+  })();
+</script>
+</body>
+</html>

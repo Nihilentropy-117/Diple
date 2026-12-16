@@ -72,6 +72,8 @@ final class AppModel: ObservableObject {
     private let monitor = NWPathMonitor()
     private var bannerTask: Task<Void, Never>?
     private var autoDownloading = false
+    /// The connection details the library was last fetched with.
+    private var refreshedConnection: String?
 
     private static let settingsKey = "settings"
     private static let positionsKey = "positions"
@@ -170,6 +172,7 @@ final class AppModel: ObservableObject {
     /// Fetch every library's listing and save it. On failure the saved copy stays on screen.
     func refreshLibrary() async {
         guard let abs, !loadingLibrary else { return }
+        refreshedConnection = connectionID
         loadingLibrary = true
         defer { loadingLibrary = false }
         do {
@@ -190,6 +193,14 @@ final class AppModel: ObservableObject {
             if !offline { AppLog.note("library", "refresh failed: \(Self.reason(error))") }
             if (error as? APIError)?.isRejectedToken == true { show("Audiobookshelf rejected the API key. Check it in Settings.") }
             offline = true
+        }
+    }
+
+    /// Refresh for a library screen coming into view: when the connection details have changed
+    /// since the last fetch, when nothing is saved, or when the server was in reach last time.
+    func refreshLibraryIfNeeded() async {
+        if refreshedConnection != connectionID || library == nil || !offline {
+            await refreshLibrary()
         }
     }
 
@@ -574,7 +585,8 @@ final class AppModel: ObservableObject {
             guard SnipTranscriber.isAuthorized else {
                 throw SnipTranscriber.Failure(message: "pick a choice under Transcription in Settings to allow speech recognition.")
             }
-            if settings.transcription == .localHigh, SnipTranscriber.canUseHigh, #available(iOS 26.0, *) {
+            // Where the long-form model cannot run (the phone, or its language), the older recognizer does the work.
+            if settings.transcription == .localHigh, #available(iOS 26.0, *), await SnipTranscriber.availability().high == nil {
                 return try await SnipTranscriber.transcribeHigh(file: audio)
             }
             return try await SnipTranscriber.transcribeLow(file: audio)

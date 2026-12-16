@@ -16,6 +16,9 @@ on:
         options: [build, testflight]
         default: build
 
+permissions:
+  contents: read
+
 concurrency:
   group: ios-${{ github.ref }}
   cancel-in-progress: true
