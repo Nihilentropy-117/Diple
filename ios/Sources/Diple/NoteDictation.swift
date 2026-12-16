@@ -24,6 +24,11 @@ final class NoteDictation: ObservableObject {
         SFSpeechRecognizer.authorizationStatus() == .authorized && AVAudioApplication.shared.recordPermission == .granted
     }
 
+    /// True when this phone can turn speech into text without sending it anywhere.
+    static var isSupported: Bool {
+        SFSpeechRecognizer()?.supportsOnDeviceRecognition == true
+    }
+
     /// Ask for both permissions. Called from Settings, never while driving.
     nonisolated static func requestPermission() async -> Bool {
         let speech = await withCheckedContinuation { (done: CheckedContinuation<Bool, Never>) in
@@ -49,6 +54,11 @@ final class NoteDictation: ObservableObject {
         guard let recognizer = SFSpeechRecognizer(), recognizer.isAvailable else {
             return .failure(Failure(message: "speech recognition isn't available right now."))
         }
+        // Settings promises the note never leaves the phone. Without on-device recognition iOS
+        // would send the recording to Apple, so there is no note instead.
+        guard recognizer.supportsOnDeviceRecognition else {
+            return .failure(Failure(message: "this iPhone can't turn speech into text on the device in its language."))
+        }
 
         let session = AVAudioSession.sharedInstance()
         do {
@@ -69,9 +79,7 @@ final class NoteDictation: ObservableObject {
 
         let request = SFSpeechAudioBufferRecognitionRequest()
         request.shouldReportPartialResults = true
-        if recognizer.supportsOnDeviceRecognition {
-            request.requiresOnDeviceRecognition = true
-        }
+        request.requiresOnDeviceRecognition = true
         let engine = AVAudioEngine()
         let heard = HeardText()
         let task: SFSpeechRecognitionTask

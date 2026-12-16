@@ -1,5 +1,6 @@
 import DipleCore
 import SwiftUI
+import UIKit
 
 /// The play screen: cover, scrubber, transport and the snip button. Lives in the Playing tab.
 struct PlayerView: View {
@@ -9,6 +10,7 @@ struct PlayerView: View {
 
     @State private var scrub: Double = 0
     @State private var scrubbing = false
+    @State private var cover: UIImage?
 
     private let rates: [Double] = [0.8, 1.0, 1.2, 1.5, 1.75, 2.0, 2.5]
 
@@ -26,13 +28,16 @@ struct PlayerView: View {
         VStack(spacing: 18) {
             ThemeStatusLine(playing: player.isPlaying)
 
-            AsyncImage(url: info.coverURL) { image in
-                image.resizable().aspectRatio(contentMode: .fit)
-            } placeholder: {
-                Rectangle().fill(.quaternary)
-                    .overlay(Image(systemName: "headphones").font(.largeTitle).foregroundStyle(.secondary))
+            Group {
+                if let cover {
+                    Image(uiImage: cover).resizable().aspectRatio(contentMode: .fit)
+                } else {
+                    Rectangle().fill(.quaternary)
+                        .overlay(Image(systemName: "headphones").font(.largeTitle).foregroundStyle(.secondary))
+                }
             }
             .frame(maxWidth: 240, maxHeight: 240)
+            .task(id: info.itemID) { cover = await CoverStore.image(itemID: info.itemID, abs: model.abs) }
             .modifier(CoverChrome(playing: player.isPlaying))
 
             VStack(spacing: 4) {

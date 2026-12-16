@@ -127,7 +127,7 @@ struct ItemView: View {
                 EpisodeRow(item: detail, episode: episode, played: model.position(for: key) != nil)
                     .swipeActions {
                         if let m = downloads.manifests[key] {
-                            Button("Remove", role: .destructive) { downloads.remove(key) }
+                            Button("Remove", role: .destructive) { model.removeDownload(key) }
                             Button(m.pinned ? "Unpin" : "Pin") { downloads.setPinned(key, !m.pinned) }.tint(.orange)
                         }
                     }
@@ -228,7 +228,7 @@ struct DownloadButton: View {
                     .accessibilityLabel("Downloaded")
             } else {
                 Button(role: .destructive) {
-                    downloads.remove(key)
+                    model.removeDownload(key)
                 } label: {
                     Label("Remove download", systemImage: "trash")
                 }

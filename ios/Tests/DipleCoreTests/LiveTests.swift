@@ -61,8 +61,10 @@ final class LiveTests: XCTestCase {
             XCTAssertEqual(whole, try Data(contentsOf: URL(fileURLWithPath: path)))
         }
 
-        // Cover URL authenticates through the query string (may be 404 when the item has no cover).
-        let (_, coverResp) = try await fetch(try XCTUnwrap(abs.coverURL(itemID: book.id)), headers: [:])
+        // The cover request carries the key in a header (may be 404 when the item has no cover).
+        let cover = try XCTUnwrap(abs.coverRequest(itemID: book.id))
+        XCTAssertNil(cover.url?.query?.range(of: "token"))
+        let (_, coverResp) = try await fetch(try XCTUnwrap(cover.url), headers: cover.allHTTPHeaderFields ?? [:])
         XCTAssertTrue([200, 404].contains(coverResp.statusCode), "cover gave \(coverResp.statusCode)")
 
         // Podcast: episodes carry a playable track.

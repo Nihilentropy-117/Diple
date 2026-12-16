@@ -16,9 +16,13 @@ on:
         options: [build, testflight]
         default: build
 
+permissions:
+  contents: read
+
 concurrency:
   group: ios-${{ github.ref }}
-  cancel-in-progress: true
+  # A later push waits its turn: cancelling would stop a TestFlight upload halfway.
+  cancel-in-progress: false
 
 jobs:
   gate:

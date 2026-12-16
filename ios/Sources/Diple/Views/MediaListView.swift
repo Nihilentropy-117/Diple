@@ -107,8 +107,11 @@ struct MediaListView: View {
             SafariView(url: page.url).ignoresSafeArea()
         }
         .refreshable { await model.refreshLibrary() }
-        .task(id: model.connectionID) {
-            if model.library == nil || !model.offline { await model.refreshLibrary() }
+        // Keyed on leaving Settings as well as on the connection: while an address is being typed,
+        // each half-typed one is a different server, and none of them should be sent the API key.
+        .task(id: "\(model.connectionID)|\(model.tab == .settings)") {
+            guard model.tab != .settings else { return }
+            await model.refreshLibraryIfNeeded()
         }
     }
 

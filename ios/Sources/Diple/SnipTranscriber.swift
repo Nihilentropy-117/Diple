@@ -50,6 +50,11 @@ enum SnipTranscriber {
         SFSpeechRecognizer.authorizationStatus() == .authorized
     }
 
+    /// True on a fresh install: iOS has not asked about speech recognition yet.
+    static var permissionNotAsked: Bool {
+        SFSpeechRecognizer.authorizationStatus() == .notDetermined
+    }
+
     /// Ask for speech recognition. Called from Settings, never while driving.
     static func requestPermission() async -> Bool {
         await withCheckedContinuation { (done: CheckedContinuation<Bool, Never>) in
@@ -82,7 +87,8 @@ enum SnipTranscriber {
     /// decoding it directly.
     @discardableResult
     static func exportWindow(
-        from file: URL, headers: [String: String], ext: String = "", start: Double, end: Double, to target: URL? = nil
+        from file: URL, headers: [String: String], ext: String = "", start: Double, end: Double, to target: URL? = nil,
+        wholeFileOnCellular: Bool = false
     ) async throws -> URL {
         let out = target ?? FileManager.default.temporaryDirectory.appendingPathComponent("snip-window-\(UUID().uuidString).m4a")
         let remote = !file.isFileURL
@@ -97,7 +103,7 @@ enum SnipTranscriber {
 
         var local = file
         if remote {
-            local = try await fetchWhole(file, headers: headers, ext: ext)
+            local = try await fetchWhole(file, headers: headers, ext: ext, onCellular: wholeFileOnCellular)
             do {
                 try await exportSession(from: local, headers: [:], start: start, end: end, to: out)
                 AppLog.note("cut", "cut from a fetched copy")
@@ -195,7 +201,10 @@ enum SnipTranscriber {
 
     /// Fetch a whole file from Audiobookshelf so it can be cut on the phone. The last file
     /// fetched is kept in the temporary folder, so several snips from one file fetch it once.
-    private static func fetchWhole(_ url: URL, headers: [String: String], ext: String) async throws -> URL {
+    ///
+    /// A book in one file can be hundreds of megabytes, so unless `onCellular` is set the fetch
+    /// is refused on cellular data and personal hotspots, and the snip waits for Wi-Fi.
+    private static func fetchWhole(_ url: URL, headers: [String: String], ext: String, onCellular: Bool) async throws -> URL {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("snip-source", isDirectory: true)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         let safe = url.path.unicodeScalars.map { CharacterSet.alphanumerics.contains($0) ? String($0) : "-" }.joined().suffix(120)
@@ -214,7 +223,16 @@ enum SnipTranscriber {
         for (field, value) in headers {
             request.setValue(value, forHTTPHeaderField: field)
         }
-        let (tmp, response) = try await URLSession.shared.download(for: request)
+        request.allowsExpensiveNetworkAccess = onCellular
+        let tmp: URL
+        let response: URLResponse
+        do {
+            (tmp, response) = try await URLSession.shared.download(for: request)
+        } catch let error as URLError where error.networkUnavailableReason == .expensive {
+            throw Failure(
+                message: "this file has to be fetched whole to cut the snip out, and that waits for Wi-Fi. "
+                    + "Download the item, or allow it on cellular under Downloads in Settings.")
+        }
         let status = (response as? HTTPURLResponse)?.statusCode ?? 200
         guard (200..<300).contains(status) else {
             try? FileManager.default.removeItem(at: tmp)
@@ -244,10 +262,16 @@ enum SnipTranscriber {
 
         async let collected = collect(transcriber)
 
-        if let last = try await analyzer.analyzeSequence(from: audio) {
-            try await analyzer.finalizeAndFinish(through: last)
-        } else {
+        do {
+            if let last = try await analyzer.analyzeSequence(from: audio) {
+                try await analyzer.finalizeAndFinish(through: last)
+            } else {
+                await analyzer.cancelAndFinishNow()
+            }
+        } catch {
+            // End the analyzer, or the results never stop coming and the snip waits on them for good.
             await analyzer.cancelAndFinishNow()
+            throw error
         }
         return try await collected
     }

@@ -186,11 +186,12 @@ struct SettingsView: View {
             Stepper(value: $model.settings.autoKeepCount, in: 1...20) {
                 Text("Auto-download keeps \(model.settings.autoKeepCount) per show")
             }
+            Toggle("Fetch whole files on cellular", isOn: $model.settings.wholeFileOnCellular)
             LabeledContent("In use", value: ByteCountFormatter.string(fromByteCount: downloads.totalBytes, countStyle: .file))
         } header: {
             Text("Downloads")
         } footer: {
-            Text("Over the limit, finished items are removed first, then the least recently played. Pinned items, whatever is playing, and anything with a snip still waiting to be transcribed are never removed.")
+            Text("Over the limit, finished items are removed first, then the least recently played. Pinned items, whatever is playing, and anything with a snip still waiting to be transcribed are never removed. A snip from an item that is not downloaded sometimes needs its whole audio file fetched; that waits for Wi-Fi unless the last switch is on.")
         }
 
         Section {
@@ -229,6 +230,11 @@ struct SettingsView: View {
                     return
                 }
                 Task {
+                    guard NoteDictation.isSupported else {
+                        model.settings.dictateNote = false
+                        dictationStatus = "This iPhone can't turn speech into text on the device in its language, so notes can't be spoken."
+                        return
+                    }
                     if await NoteDictation.requestPermission() {
                         model.settings.dictateNote = true
                         dictationStatus = nil
@@ -264,7 +270,7 @@ struct SettingsView: View {
                 transcriptionStatus = "Allow Speech Recognition for Diple in the Settings app, then pick this again."
                 return
             }
-            if option == .localHigh, #available(iOS 26.0, *) {
+            if option == .localHigh, await SnipTranscriber.availability().high == nil, #available(iOS 26.0, *) {
                 do {
                     try await SnipTranscriber.installModel()
                 } catch {
@@ -287,6 +293,11 @@ struct SettingsView: View {
             do {
                 let libraries = try await abs.libraries()
                 absStatus = "Connected. \(libraries.count) \(libraries.count == 1 ? "library" : "libraries")."
+                // On a fresh install the on-phone choice is selected but was never set up, and the
+                // first snip would fail for want of permission. Set it up now, here in Settings.
+                if model.settings.transcription != .openAI, SnipTranscriber.permissionNotAsked {
+                    choose(model.settings.transcription)
+                }
             } catch {
                 absStatus = error.localizedDescription
             }

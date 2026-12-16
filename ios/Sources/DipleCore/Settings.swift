@@ -29,6 +29,9 @@ public struct AppSettings: Codable, Equatable, Sendable {
     /// Download cache limit in gigabytes. nil means no limit.
     public var cacheCapGB: Double? = nil
     public var theme: AppTheme = .system
+    /// Let a snip fetch a whole audio file from Audiobookshelf over cellular data when iOS cannot
+    /// cut it in place. Off, such a snip waits for Wi-Fi.
+    public var wholeFileOnCellular: Bool = false
     /// What turns a snip's audio into words.
     public var transcription: SnipTranscription = .localHigh
     /// An OpenAI-compatible speech-to-text server, for `SnipTranscription.openAI`. Its key lives in the keychain.
@@ -69,6 +72,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
         autoKeepCount = try c.decodeIfPresent(Int.self, forKey: .autoKeepCount) ?? d.autoKeepCount
         cacheCapGB = try c.decodeIfPresent(Double.self, forKey: .cacheCapGB)
         theme = (try? c.decodeIfPresent(AppTheme.self, forKey: .theme)) ?? d.theme
+        wholeFileOnCellular = try c.decodeIfPresent(Bool.self, forKey: .wholeFileOnCellular) ?? d.wholeFileOnCellular
         transcription = (try? c.decodeIfPresent(SnipTranscription.self, forKey: .transcription)) ?? d.transcription
         // Earlier builds saved an empty address and "whisper-1" before the user had typed anything.
         let address = (try c.decodeIfPresent(String.self, forKey: .openAIAddress) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
@@ -105,7 +109,7 @@ public enum AppTheme: String, Codable, CaseIterable, Sendable {
     public var label: String {
         switch self {
         case .system: return "Cupertino"
-        case .cyber: return "Night City"
+        case .cyber: return "Tokyo"
         case .retro: return "Chicago"
         }
     }
@@ -138,6 +142,13 @@ public func resumePosition(local: LocalPosition?, server: ABSProgress?) -> Doubl
         }
         return l.position
     }
+}
+
+/// An id as part of a file or folder name: anything but letters, digits, "-" and "_" becomes "_".
+/// Ids come from the server, and a name such as "../.." must stay one name. UUIDs and
+/// Audiobookshelf ids pass unchanged.
+public func safePathName(_ id: String) -> String {
+    JSONFile.safeName(id)
 }
 
 /// Stable key for one playable thing: a book, or one episode of a podcast.

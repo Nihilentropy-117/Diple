@@ -72,6 +72,10 @@ final class AppModel: ObservableObject {
     private let monitor = NWPathMonitor()
     private var bannerTask: Task<Void, Never>?
     private var autoDownloading = false
+    /// The connection details the library was last fetched with.
+    private var refreshedConnection: String?
+    /// True while Audiobookshelf is not taking listening positions, so the log says so once.
+    private var progressUnsaved = false
 
     private static let settingsKey = "settings"
     private static let positionsKey = "positions"
@@ -113,6 +117,9 @@ final class AppModel: ObservableObject {
         }
         player.onProgress = { [weak self] info, position in
             self?.progressed(info, position: position)
+        }
+        player.loadCover = { [weak self] itemID in
+            await CoverStore.image(itemID: itemID, abs: self?.abs)
         }
         // While a note is being spoken, any snip or skip press means "that's all".
         player.interceptPress = { [weak self] in
@@ -170,6 +177,7 @@ final class AppModel: ObservableObject {
     /// Fetch every library's listing and save it. On failure the saved copy stays on screen.
     func refreshLibrary() async {
         guard let abs, !loadingLibrary else { return }
+        refreshedConnection = connectionID
         loadingLibrary = true
         defer { loadingLibrary = false }
         do {
@@ -190,6 +198,14 @@ final class AppModel: ObservableObject {
             if !offline { AppLog.note("library", "refresh failed: \(Self.reason(error))") }
             if (error as? APIError)?.isRejectedToken == true { show("Audiobookshelf rejected the API key. Check it in Settings.") }
             offline = true
+        }
+    }
+
+    /// Refresh for a library screen coming into view: when the connection details have changed
+    /// since the last fetch, when nothing is saved, or when the server was in reach last time.
+    func refreshLibraryIfNeeded() async {
+        if refreshedConnection != connectionID || library == nil || !offline {
+            await refreshLibrary()
         }
     }
 
@@ -283,8 +299,7 @@ final class AppModel: ObservableObject {
             itemID: item.id, episodeID: episode?.id,
             title: episode?.title ?? item.title,
             author: episode == nil ? item.author : item.title,
-            duration: duration,
-            coverURL: abs?.coverURL(itemID: item.id))
+            duration: duration)
         playingItem = item
         await start(info, tracks: playable, chapters: episode == nil ? item.chapters : [])
     }
@@ -432,8 +447,18 @@ final class AppModel: ObservableObject {
         remember(info, position: position)
         if let abs {
             Task {
-                try? await abs.saveProgress(
-                    itemID: info.itemID, episodeID: info.episodeID, currentTime: position, duration: info.duration)
+                do {
+                    try await abs.saveProgress(
+                        itemID: info.itemID, episodeID: info.episodeID, currentTime: position, duration: info.duration)
+                    if progressUnsaved { AppLog.note("play", "Audiobookshelf is taking listening positions again") }
+                    progressUnsaved = false
+                } catch {
+                    // This runs every few seconds while playing: one line when it starts failing, not one per try.
+                    if !progressUnsaved {
+                        AppLog.note("play", "the listening position is not reaching Audiobookshelf; it is kept on this phone: \(Self.reason(error))")
+                    }
+                    progressUnsaved = true
+                }
             }
         }
     }
@@ -574,7 +599,8 @@ final class AppModel: ObservableObject {
             guard SnipTranscriber.isAuthorized else {
                 throw SnipTranscriber.Failure(message: "pick a choice under Transcription in Settings to allow speech recognition.")
             }
-            if settings.transcription == .localHigh, SnipTranscriber.canUseHigh, #available(iOS 26.0, *) {
+            // Where the long-form model cannot run (the phone, or its language), the older recognizer does the work.
+            if settings.transcription == .localHigh, #available(iOS 26.0, *), await SnipTranscriber.availability().high == nil {
                 return try await SnipTranscriber.transcribeHigh(file: audio)
             }
             return try await SnipTranscriber.transcribeLow(file: audio)
@@ -613,7 +639,8 @@ final class AppModel: ObservableObject {
                 "\(tag) track \(plan.trackIndex + 1) of \(tracks.count), \(source.isLocal ? "downloaded" : "on the server"), "
                     + "\(source.track.ext), transcription \(settings.transcription.rawValue)")
             let audio = try await SnipTranscriber.exportWindow(
-                from: source.url, headers: source.headers, ext: source.track.ext, start: plan.startS, end: plan.endS)
+                from: source.url, headers: source.headers, ext: source.track.ext, start: plan.startS, end: plan.endS,
+                wholeFileOnCellular: settings.wholeFileOnCellular)
             do {
                 let heard = try await heardWords(in: audio)
                 AppLog.note("snip", "\(tag) heard \(heard.count) words")
@@ -752,7 +779,8 @@ final class AppModel: ObservableObject {
             let duration = source.track.duration > 0 ? source.track.duration : (snip.file?.durationS ?? 0)
             let wider = try SnipCut.widen(window, before: before, after: after, duration: duration)
             let audio = try await SnipTranscriber.exportWindow(
-                from: source.url, headers: source.headers, ext: source.track.ext, start: wider.startS, end: wider.endS)
+                from: source.url, headers: source.headers, ext: source.track.ext, start: wider.startS, end: wider.endS,
+                wholeFileOnCellular: settings.wholeFileOnCellular)
             do {
                 let heard = try await heardWords(in: audio)
                 guard let current = await snipStore.detail(id: id) else {
@@ -817,6 +845,15 @@ final class AppModel: ObservableObject {
         } catch {
             show("Download failed: \(error.localizedDescription)")
         }
+    }
+
+    /// Remove a download by hand. Not the one that is playing: the player is reading those files.
+    func removeDownload(_ key: String) {
+        guard player.nowPlaying?.key != key else {
+            show("That one is playing. Play something else first, then remove it.")
+            return
+        }
+        downloads.remove(key)
     }
 
     func isAutoDownloading(_ itemID: String) -> Bool {

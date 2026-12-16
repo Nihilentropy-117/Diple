@@ -27,7 +27,7 @@ struct Theme {
         case .system:
             return Theme(id: .system)
         case .cyber:
-            // Night City. Neon on near-black: cyan controls, magenta and yellow highlights, cut corners.
+            // Tokyo. Neon on near-black: cyan controls, magenta and yellow highlights, cut corners.
             return Theme(
                 id: .cyber, scheme: .dark,
                 accent: Color(hex: 0x00F0FF), hot: Color(hex: 0xFCEE0A),

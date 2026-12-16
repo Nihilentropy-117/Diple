@@ -78,7 +78,7 @@ final class Downloads: ObservableObject {
     }
 
     private func folder(_ key: String) -> URL {
-        root.appendingPathComponent(key, isDirectory: true)
+        root.appendingPathComponent(safePathName(key), isDirectory: true)
     }
 
     private func folderSize(_ dir: URL) -> Int64 {

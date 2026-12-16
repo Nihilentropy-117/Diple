@@ -24,6 +24,7 @@ targets:
     sources:
       - Sources/Diple
       - Assets.xcassets
+      - PrivacyInfo.xcprivacy
     dependencies:
       - target: DipleCore
     scheme: {}
