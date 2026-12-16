@@ -47,7 +47,8 @@ jobs:
     needs: gate
     if: needs.gate.outputs.mode != 'none'
     runs-on: ubuntu-latest
-    container: swift:6.1
+    # Google's mirror of Docker Hub: the Hub itself turns runners away when it is busy.
+    container: mirror.gcr.io/library/swift:6.1
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
