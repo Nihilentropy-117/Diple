@@ -255,8 +255,7 @@ final class Player: ObservableObject {
             Task { @MainActor in self?.toggle() }
             return .success
         }
-        // Lock-screen buttons show the skip intervals. iOS draws them in place of ◀◀ ▶▶ wherever
-        // the skip commands are enabled, so applyRemoteLayout turns them off on CarPlay.
+        // Lock-screen buttons show the skip intervals...
         center.skipForwardCommand.addTarget { [weak self] _ in
             Task { @MainActor in self?.skipForward() }
             return .success
@@ -282,25 +281,12 @@ final class Player: ObservableObject {
         }
     }
 
-    /// The system Now Playing screen shows either the skip-interval buttons or ◀◀ ▶▶, never both.
-    /// The interval buttons bypass the press detector, so a snip is impossible from them. On
-    /// CarPlay the arrows win: a single press still skips by the interval, a double press snips.
-    /// Everywhere else the interval buttons stay.
-    private func applyRemoteLayout() {
-        let onCarPlay = AVAudioSession.sharedInstance().currentRoute.outputs
-            .contains { $0.portType == .carAudio }
-        let center = MPRemoteCommandCenter.shared()
-        center.skipForwardCommand.isEnabled = !onCarPlay
-        center.skipBackwardCommand.isEnabled = !onCarPlay
-    }
-
     private func applySettings() {
         detector.trigger = settings.trigger
         detector.window = settings.pressWindow
         let center = MPRemoteCommandCenter.shared()
         center.skipForwardCommand.preferredIntervals = [NSNumber(value: settings.skipForward)]
         center.skipBackwardCommand.preferredIntervals = [NSNumber(value: settings.skipBackward)]
-        applyRemoteLayout()
         if wantsToPlay {
             player.defaultRate = Float(settings.playbackRate)
             player.rate = Float(settings.playbackRate)
@@ -376,14 +362,6 @@ final class Player: ObservableObject {
                 let optionBits = note.userInfo?[AVAudioSessionInterruptionOptionKey] as? UInt ?? 0
                 let shouldResume = AVAudioSession.InterruptionOptions(rawValue: optionBits).contains(.shouldResume)
                 Task { @MainActor in self?.interrupted(type, shouldResume: shouldResume) }
-            }
-            .store(in: &cancellables)
-
-        // CarPlay connected or gone: swap which transport buttons the system shows.
-        NotificationCenter.default.publisher(for: AVAudioSession.routeChangeNotification)
-            .receive(on: DispatchQueue.main)
-            .sink { [weak self] _ in
-                Task { @MainActor in self?.applyRemoteLayout() }
             }
             .store(in: &cancellables)
 
