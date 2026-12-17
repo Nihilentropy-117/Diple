@@ -255,16 +255,12 @@ final class Player: ObservableObject {
             Task { @MainActor in self?.toggle() }
             return .success
         }
-        // Lock-screen buttons show the skip intervals...
-        center.skipForwardCommand.addTarget { [weak self] _ in
-            Task { @MainActor in self?.skipForward() }
-            return .success
-        }
-        center.skipBackwardCommand.addTarget { [weak self] _ in
-            Task { @MainActor in self?.skipBackward() }
-            return .success
-        }
-        // ...while physical next/previous keys go through the press detector.
+        // iOS draws the skip-interval buttons in place of ◀◀ ▶▶ whenever the skip commands are
+        // enabled, on the lock screen and in CarPlay alike. Those bypass the press detector, so
+        // they stay off: the on-screen arrows and the physical keys both send next/previous,
+        // and the detector turns a single press into a skip and a double press into a snip.
+        center.skipForwardCommand.isEnabled = false
+        center.skipBackwardCommand.isEnabled = false
         center.nextTrackCommand.addTarget { [weak self] _ in
             Task { @MainActor in self?.remotePress(.next) }
             return .success
@@ -284,9 +280,6 @@ final class Player: ObservableObject {
     private func applySettings() {
         detector.trigger = settings.trigger
         detector.window = settings.pressWindow
-        let center = MPRemoteCommandCenter.shared()
-        center.skipForwardCommand.preferredIntervals = [NSNumber(value: settings.skipForward)]
-        center.skipBackwardCommand.preferredIntervals = [NSNumber(value: settings.skipBackward)]
         if wantsToPlay {
             player.defaultRate = Float(settings.playbackRate)
             player.rate = Float(settings.playbackRate)
