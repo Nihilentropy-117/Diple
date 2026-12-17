@@ -90,7 +90,7 @@ struct SettingsView: View {
             Picker("Snip with", selection: $model.settings.trigger) {
                 ForEach(SnipTrigger.allCases, id: \.self) { Text($0.label).tag($0) }
             }
-            if model.settings.trigger == .doubleNext || model.settings.trigger == .doublePrevious {
+            if model.settings.trigger.isDouble {
                 Stepper(value: $model.settings.pressWindow, in: 0.4...1.5, step: 0.1) {
                     Text("Double-press window: \(model.settings.pressWindow.formatted(.number.precision(.fractionLength(1)))) s")
                 }
@@ -104,7 +104,7 @@ struct SettingsView: View {
             Text("Snipping")
         } footer: {
             Text(
-                "Cars send each ▶▶ press separately, so a double press works there. Most headsets turn a double click into a single ▶▶, so pick single press for those. A longer window is easier to hit but delays ordinary skips."
+                "Cars send each ▶▶ press separately, so a double press works there. Most headsets turn a double click into a single ▶▶, so pick single press for those. CarPlay's screen and the lock screen show the jump buttons, not ▶▶, so pick a jump button to snip from there. A longer window is easier to hit but delays ordinary skips."
             )
         }
 

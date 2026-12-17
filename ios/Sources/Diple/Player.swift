@@ -255,16 +255,16 @@ final class Player: ObservableObject {
             Task { @MainActor in self?.toggle() }
             return .success
         }
-        // Lock-screen buttons show the skip intervals...
+        // The lock screen and CarPlay draw the jump buttons; physical keys send next/previous.
+        // Both pairs go through the press detector, so either can be the snip trigger.
         center.skipForwardCommand.addTarget { [weak self] _ in
-            Task { @MainActor in self?.skipForward() }
+            Task { @MainActor in self?.remotePress(.jumpForward) }
             return .success
         }
         center.skipBackwardCommand.addTarget { [weak self] _ in
-            Task { @MainActor in self?.skipBackward() }
+            Task { @MainActor in self?.remotePress(.jumpBackward) }
             return .success
         }
-        // ...while physical next/previous keys go through the press detector.
         center.nextTrackCommand.addTarget { [weak self] _ in
             Task { @MainActor in self?.remotePress(.next) }
             return .success

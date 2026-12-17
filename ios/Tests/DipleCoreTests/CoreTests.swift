@@ -54,6 +54,33 @@ final class PressDetectorTests: XCTestCase {
         XCTAssertEqual(p.press(.previous, at: 1.0), .act(.snip))
         XCTAssertEqual(p.press(.next, at: 1.0), .act(.skipForward))
     }
+
+    func testJumpButtonsJumpUnlessTheyAreTheTrigger() {
+        var d = PressDetector(trigger: .doubleNext)
+        XCTAssertEqual(d.press(.jumpForward, at: 1.0), .act(.skipForward))
+        XCTAssertEqual(d.press(.jumpBackward, at: 1.1), .act(.skipBackward))
+    }
+
+    func testDoubleJumpForwardSnips() {
+        var d = PressDetector(trigger: .doubleJumpForward, window: 0.8)
+        XCTAssertEqual(d.press(.jumpForward, at: 10.0), .wait(0.8))
+        XCTAssertEqual(d.press(.jumpForward, at: 10.5), .act(.snip))
+        // A lone press still jumps, after the window.
+        XCTAssertEqual(d.press(.jumpForward, at: 20.0), .wait(0.8))
+        XCTAssertEqual(d.timeout(at: 20.8), .skipForward)
+        // The other buttons keep their jobs.
+        XCTAssertEqual(d.press(.jumpBackward, at: 30.0), .act(.skipBackward))
+        XCTAssertEqual(d.press(.next, at: 31.0), .act(.skipForward))
+    }
+
+    func testDoubleJumpBackwardSnips() {
+        var d = PressDetector(trigger: .doubleJumpBackward, window: 0.8)
+        XCTAssertEqual(d.press(.jumpBackward, at: 10.0), .wait(0.8))
+        XCTAssertEqual(d.press(.jumpBackward, at: 10.5), .act(.snip))
+        XCTAssertEqual(d.press(.jumpBackward, at: 20.0), .wait(0.8))
+        XCTAssertEqual(d.timeout(at: 20.8), .skipBackward)
+        XCTAssertEqual(d.press(.jumpForward, at: 30.0), .act(.skipForward))
+    }
 }
 
 final class TrackMathTests: XCTestCase {
