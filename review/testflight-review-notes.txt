@@ -1,0 +1,31 @@
+No account or sign-in is needed. A demo server is built into the app.
+
+TO TEST
+1. Open the Settings tab and tap "Try the demo server". It connects by itself.
+2. Open the Audiobooks tab, open any book, and press play.
+3. After about a minute, tap "Snip" on the player.
+4. Open the Snips tab. The quote appears under "To review" as text with its
+   audio. Transcription can take up to a minute. Allow Speech Recognition
+   if asked.
+
+WHAT THE APP IS
+Diple is an iPhone player for Audiobookshelf, an open-source, self-hosted
+audiobook and podcast server. Diple has no backend or accounts of its own.
+Users connect it to their own server with an address and an API key. The demo
+server holds only public-domain recordings.
+
+IF THE BUTTON IS NOT SHOWN
+Enter these under Settings, "Audiobookshelf", then tap "Test connection".
+Address: https://demoabs.hexhiker.com
+API key: eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJrZXlJZCI6IjNmZDkxY2VjLWQ5YTMtNDk0Ny1iOTIxLWFkZmNmMGUyMTE3MiIsIm5hbWUiOiJEZW1vIiwidHlwZSI6ImFwaSIsImlhdCI6MTc5NzgwMzE4NH0.IpfpV9m_624HVJZfbbX7CGWNALuLTOpsOeVA3yjic3w
+
+PERMISSIONS
+- Speech Recognition: turns the snipped audio into text on the device.
+- Microphone: only if "Ask for a note after each snip" is turned on. Off by
+  default.
+- Local Network: for users whose server is on their home network. The demo
+  server does not need it.
+- Background audio: playback continues with the screen locked.
+
+Privacy policy: https://nihilentropy-117.github.io/Diple/privacy.html
+Support: https://nihilentropy-117.github.io/Diple/support.html

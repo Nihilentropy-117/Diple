@@ -25,7 +25,7 @@
 <article class="article">
   <div class="kicker">Privacy</div>
   <h1>What Diple keeps, and <em>what leaves the phone</em></h1>
-  <p class="lede">Diple has no server of its own, no accounts, no analytics, no ads and no tracking. Its developer receives nothing from the app. This page lists what the app stores and every place it sends anything.</p>
+  <p class="lede">Diple has no server of its own, no accounts, no analytics, no ads and no tracking. Its developer receives nothing from the app, unless you connect it to the demo server described below. This page lists what the app stores and every place it sends anything.</p>
 
   <h2>Kept on your iPhone</h2>
   <ul>
@@ -41,6 +41,9 @@
   <h2>Sent to your Audiobookshelf server</h2>
   <p>The app talks to the Audiobookshelf address you enter, with the API key you enter: to list your library, fetch audio and covers, and save your listening position. That server is yours, or run by someone you chose. If you type an <code>http://</code> address, that traffic is not encrypted, and Settings says so.</p>
 
+  <h2>The demo server</h2>
+  <p>Diple's developer runs a demo Audiobookshelf server at <code>demoabs.hexhiker.com</code>, holding free, public-domain recordings, for people who want to try the app without a server of their own. The app connects to it only if you enter its address. If you do, that server receives what any Audiobookshelf server receives: your requests for the library and audio, the listening positions the app saves, and your IP address in its access log. The demo key is shared by everyone who uses it, so none of this is tied to you by name. Your snips, notes and transcripts stay on your iPhone.</p>
+
   <h2>Sent to a speech-to-text server, only if you choose one</h2>
   <p>By default a snip's audio is turned into words on the iPhone by Apple's on-device speech recognition, and goes nowhere. If you pick "OpenAI-compatible server" under Settings, Transcription, the audio around each snip (about 90 seconds of the book or episode, at the defaults) is sent to the address shown there, with the key you entered for it. That service's own privacy policy then applies. Until you change it, the address is OpenRouter's.</p>
 
@@ -53,13 +56,20 @@
   <h2>TestFlight</h2>
   <p>While the app is in beta, Apple's TestFlight shares crash reports and the feedback you submit with the developer, under Apple's terms.</p>
 
+  <h2>Children</h2>
+  <p>Diple is not directed at children, and collects nothing from anyone of any age.</p>
+
+  <h2>Changes</h2>
+  <p>If the app starts to store or send anything not listed here, this page changes first, and the date below with it.</p>
+
   <h2>Questions</h2>
-  <p>Open an issue at <a href="https://github.com/nihilentropy-117/diple/issues">github.com/nihilentropy-117/diple</a>. Last updated 16 December 2026.</p>
+  <p>Open an issue at <a href="https://github.com/nihilentropy-117/diple/issues">github.com/nihilentropy-117/diple</a>, or see <a href="support.html">Support</a>. Last updated 20 December 2026.</p>
 </article>
 
 <footer>
   <span>Diple. Named for the <i>diple</i> (&gt;), the old scribes' mark for “this line is worth quoting.”</span>
-  <span><a href="privacy.html">Privacy</a></span>
+  <span><a href="support.html">Support</a> · <a href="privacy.html">Privacy</a></span>
+  <span class="legal">Diple is an independent app. It is not affiliated with or endorsed by the Audiobookshelf project. iPhone and TestFlight are trademarks of Apple Inc.</span>
 </footer>
 
 </div>

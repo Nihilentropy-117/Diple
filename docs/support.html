@@ -1,0 +1,68 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Support — Diple</title>
+<meta name="description" content="How to get help with Diple, report a bug, or send feedback.">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div class="wrap">
+
+<nav>
+  <a class="logo" href="index.html"><span>&gt;</span> Diple</a>
+  <button class="menu-btn" aria-label="Menu" aria-expanded="false" aria-controls="menu"><span></span><span></span><span></span></button>
+  <ul id="menu">
+    <li><a href="index.html#how">How it works</a></li>
+    <li><a href="index.html#features">Features</a></li>
+    <li><a href="index.html#setup">Setup</a></li>
+    <li><a href="remote.html">Away from home</a></li>
+    <li><a class="navcta" href="https://github.com/nihilentropy-117/diple/issues/new?template=testflight.yml">Request TestFlight</a></li>
+  </ul>
+</nav>
+
+<article class="article">
+  <div class="kicker">Support</div>
+  <h1>Help, bugs and <em>feedback</em></h1>
+  <p class="lede">Diple is made by one developer. Every report is read.</p>
+
+  <h2>Report a bug or ask a question</h2>
+  <p>Open an issue at <a href="https://github.com/nihilentropy-117/diple/issues">github.com/nihilentropy-117/diple</a>. Say what you did, what you expected, and what happened instead, with the iPhone model and iOS version.</p>
+  <p>On a TestFlight build you can also take a screenshot and choose <b>Share Beta Feedback</b>, or open the TestFlight app and tap <b>Send Beta Feedback</b>.</p>
+
+  <h2>Attach the log</h2>
+  <p>The app keeps a log of what it did and what went wrong, under <b>Settings → Logs</b>. Share it from there and attach it to your report. It holds no keys and no transcripts.</p>
+
+  <h2>Before you write</h2>
+  <ul>
+    <li><b>The app cannot reach Audiobookshelf.</b> Check the address and the API key in Settings, then tap <b>Test connection</b>. Away from home Wi-Fi the phone needs a route to the server: see <a href="remote.html">Away from home</a>.</li>
+    <li><b>A snip failed.</b> Open it in the Snips tab to see the reason, then tap <b>Try again</b>. Failed snips are also retried when the app opens and when the network returns.</li>
+    <li><b>On-device transcription is unavailable.</b> It depends on the iPhone model, the iOS version and the language. Settings → Transcription shows which choices this phone can use.</li>
+  </ul>
+
+  <h2>Join the beta</h2>
+  <p><a href="https://github.com/nihilentropy-117/diple/issues/new?template=testflight.yml">Request TestFlight access</a>.</p>
+
+  <h2>Privacy</h2>
+  <p>What the app stores and sends is listed on the <a href="privacy.html">privacy page</a>.</p>
+</article>
+
+<footer>
+  <span>Diple. Named for the <i>diple</i> (&gt;), the old scribes' mark for “this line is worth quoting.”</span>
+  <span><a href="support.html">Support</a> · <a href="privacy.html">Privacy</a></span>
+  <span class="legal">Diple is an independent app. It is not affiliated with or endorsed by the Audiobookshelf project. iPhone and TestFlight are trademarks of Apple Inc.</span>
+</footer>
+
+</div>
+<script>
+  (function () {
+    var btn = document.querySelector(".menu-btn"), menu = document.getElementById("menu");
+    function set(open) { menu.classList.toggle("open", open); btn.setAttribute("aria-expanded", open); }
+    btn.addEventListener("click", function () { set(!menu.classList.contains("open")); });
+    menu.addEventListener("click", function (e) { if (e.target.tagName === "A") set(false); });
+    document.addEventListener("keydown", function (e) { if (e.key === "Escape") set(false); });
+  })();
+</script>
+</body>
+</html>

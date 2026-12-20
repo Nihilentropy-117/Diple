@@ -84,6 +84,19 @@ struct SettingsView: View {
                 }
             }
             .disabled(testing)
+            // Offered only until a server is set, so it can never replace someone's own.
+            if DemoServer.isOffered, model.abs == nil {
+                Button("Try the demo server") {
+                    model.settings.absAddress = DemoServer.address
+                    model.absToken = DemoServer.apiKey
+                    Task { await test() }
+                }
+                .disabled(testing)
+            }
+        } footer: {
+            if DemoServer.isOffered, model.abs == nil {
+                Text("No server yet? The demo server has free public-domain audiobooks to try the app with.")
+            }
         }
 
         Section {
