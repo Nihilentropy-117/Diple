@@ -1,49 +1,31 @@
+No account or sign-in is needed. A demo server is built into the app.
+
+TO TEST
+1. Open the Settings tab and tap "Try the demo server". It connects by itself.
+2. Open the Audiobooks tab, open any book, and press play.
+3. After about a minute, tap "Snip" on the player.
+4. Open the Snips tab. The quote appears under "To review" as text with its
+   audio. Transcription can take up to a minute. Allow Speech Recognition
+   if asked.
+
+WHAT THE APP IS
 Diple is an iPhone player for Audiobookshelf, an open-source, self-hosted
-audiobook and podcast server. Diple has no backend or accounts of its own. It
-connects to an Audiobookshelf server the user already runs, with an API key
-from that server. For review we run a demo server that holds only
-public-domain recordings.
+audiobook and podcast server. Diple has no backend or accounts of its own.
+Users connect it to their own server with an address and an API key. The demo
+server holds only public-domain recordings.
 
-DEMO SERVER
+IF THE BUTTON IS NOT SHOWN
+Enter these under Settings, "Audiobookshelf", then tap "Test connection".
 Address: https://demoabs.hexhiker.com
-API key: <PASTE DEMO API KEY HERE>
-
-The app signs in with a server address and an API key, not a username and
-password.
-
-HOW TO SIGN IN
-1. Open the Settings tab.
-2. Tap "Try the demo server". It fills in the address and key above and
-   connects.
-3. Open the Audiobooks tab. The demo library appears.
-
-If the button is not shown, enter the address and the API key above under
-"Audiobookshelf" and tap "Test connection".
-
-HOW TO TEST THE MAIN FEATURE (A "SNIP")
-1. In the Audiobooks tab, open a book and start playback.
-2. Let it play for about a minute.
-3. Tap the "Snip" button on the player.
-4. Open the Snips tab. The snip appears under "To review". Transcription
-   takes a few seconds to a minute.
-5. Open the snip. It shows the quote as text, aligned to whole sentences, with
-   its audio. Tap "Approve" to keep it.
+API key: eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJrZXlJZCI6IjNmZDkxY2VjLWQ5YTMtNDk0Ny1iOTIxLWFkZmNmMGUyMTE3MiIsIm5hbWUiOiJEZW1vIiwidHlwZSI6ImFwaSIsImlhdCI6MTc5NzgwMzE4NH0.IpfpV9m_624HVJZfbbX7CGWNALuLTOpsOeVA3yjic3w
 
 PERMISSIONS
 - Speech Recognition: turns the snipped audio into text on the device.
-- Microphone: used only if "Ask for a note after each snip" is turned on in
-  Settings, to dictate a short note. It is off by default.
-- Local Network: many users run Audiobookshelf on their home network. The demo
+- Microphone: only if "Ask for a note after each snip" is turned on. Off by
+  default.
+- Local Network: for users whose server is on their home network. The demo
   server does not need it.
-- Background audio: playback continues with the screen locked, with
-  lock-screen controls.
+- Background audio: playback continues with the screen locked.
 
-OTHER NOTES
-- The app allows plain http connections because home servers often have no
-  TLS certificate. The demo server uses https.
-- Under Settings, Transcription, a user may instead send snip audio to a
-  speech-to-text server of their own choosing. This is optional and is not
-  needed for review. The default is on-device.
-- All content on the demo server is in the public domain.
-- Privacy policy: https://nihilentropy-117.github.io/Diple/privacy.html
-- Support: https://nihilentropy-117.github.io/Diple/support.html
+Privacy policy: https://nihilentropy-117.github.io/Diple/privacy.html
+Support: https://nihilentropy-117.github.io/Diple/support.html
